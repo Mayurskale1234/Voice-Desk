@@ -1,0 +1,3 @@
+# Optional service integrations; Google/YouTube/Spotify browser searches need neither.
+yt-dlp
+spotipy>=2.25,<3

@@ -1,0 +1,18 @@
+{
+  "ollama_model": "llama3.2:latest",
+  "whisper_model": "base.en",
+  "record_seconds": 7,
+  "microphone_device": null,
+  "allow_youtube": true,
+  "allow_web": true,
+  "allow_spotify": true,
+  "spotify_client_id": "",
+  "spotify_device_name": "",
+  "wake_phrase": "assistant",
+  "voice_threshold": 0.012,
+  "max_utterance_seconds": 12,
+  "applications": {},
+  "chrome_path": "",
+  "folders": {},
+  "speech_rate": 170
+}
