@@ -61,73 +61,8 @@ class Assistant:
         self.grid_target = 0
         self.pending = None
         self.busy = False
-        root.title('Laptop Voice Assistant · Desktop Control')
-        root.geometry(f'{min(980, root.winfo_screenwidth()-40)}x{min(850, root.winfo_screenheight()-80)}')
-        root.minsize(800, 650)
-        root.configure(bg='#eef2f6')
-        style = ttk.Style()
-        style.theme_use('clam')
-        style.configure('TFrame', background='#eef2f6')
-        style.configure('TLabel', background='#eef2f6', font=('Segoe UI', 10))
-        style.configure('Title.TLabel', font=('Segoe UI', 23, 'bold'), foreground='#172b4d')
-        style.configure('TButton', font=('Segoe UI', 10), padding=8)
-        style.configure('Treeview', rowheight=29, font=('Segoe UI', 10))
-        body = ttk.Frame(root, padding=22)
-        body.pack(fill='both', expand=True)
-        ttk.Label(body, text='Your voice. Your laptop.', style='Title.TLabel').pack(anchor='w')
-        ttk.Label(body, text='Local AI · hands-free Windows controls · reminders').pack(anchor='w', pady=(4, 14))
-        mode = 'AI stays local · Online services enabled' if any(self.config.get(k) for k in ['allow_web', 'allow_youtube', 'allow_spotify']) else 'Offline mode · Online services disabled'
-        ttk.Label(body, text=mode).pack(anchor='w')
-        model_row = ttk.Frame(body)
-        model_row.pack(fill='x', pady=(10, 0))
-        ttk.Label(model_row, text='Ollama model:').pack(side='left', padx=(0, 8))
-        self.model_name = tk.StringVar(value=self.config.get('ollama_model', ''))
-        self.models = ttk.Combobox(model_row, textvariable=self.model_name, state='readonly', width=35)
-        self.models.pack(side='left', padx=(0, 8))
-        self.models.bind('<<ComboboxSelected>>', self.choose_model)
-        ttk.Button(model_row, text='Refresh models', command=self.load_models).pack(side='left')
-        self.status = tk.StringVar(value='Ready. Type a command or click Record.')
-        ttk.Label(body, textvariable=self.status, wraplength=840).pack(anchor='w', pady=8)
-        line = ttk.Frame(body)
-        line.pack(fill='x', pady=8)
-        self.input = ttk.Entry(line, font=('Segoe UI', 12))
-        self.input.pack(side='left', fill='x', expand=True, padx=(0, 8))
-        self.input.bind('<Return>', lambda e: self.submit())
-        self.send = ttk.Button(line, text='Send', command=self.submit)
-        self.send.pack(side='left', padx=(0, 8))
-        self.record = ttk.Button(line, text='Record voice', command=self.listen)
-        self.record.pack(side='left')
-        handsfree_row = ttk.Frame(body)
-        handsfree_row.pack(fill='x', pady=(0, 8))
-        self.handsfree = ttk.Button(handsfree_row, text='Start hands-free', command=self.toggle_handsfree)
-        self.handsfree.pack(side='left', padx=(0, 8))
-        ttk.Button(handsfree_row, text='STOP listening', command=self.stop_handsfree).pack(side='left')
-        ttk.Label(handsfree_row, text='Wake phrase: ' + self.config.get('wake_phrase', 'assistant')).pack(side='left', padx=10)
-        ttk.Label(body, text='Try: “Assistant, open Notepad” · “Assistant, type hello” · “Assistant, show grid”.',
-                  wraplength=840).pack(anchor='w')
-        preview = ttk.Frame(body)
-        preview.pack(fill='x', pady=14)
-        self.preview = tk.StringVar(value='New reminders appear here for you to check before saving.')
-        ttk.Label(preview, textvariable=self.preview, wraplength=650).pack(side='left', fill='x', expand=True)
-        self.confirm = ttk.Button(preview, text='Save reminder', command=self.save_task, state='disabled')
-        self.confirm.pack(side='right')
-        self.alert = tk.StringVar(value='No reminders due.')
-        ttk.Label(body, textvariable=self.alert, foreground='#933a16', wraplength=840,
-                  font=('Segoe UI', 12, 'bold')).pack(anchor='w', pady=(0, 10))
-        self.table = ttk.Treeview(body, columns=('task', 'due', 'state'), show='headings', height=7)
-        for col, label, width in [('task', 'Task', 380), ('due', 'Due (laptop time)', 210), ('state', 'Status', 100)]:
-            self.table.heading(col, text=label)
-            self.table.column(col, width=width)
-        self.table.pack(fill='both', expand=True)
-        controls = ttk.Frame(body)
-        controls.pack(fill='x', pady=8)
-        ttk.Button(controls, text='Cancel selected reminder', command=self.cancel).pack(side='left')
-        ttk.Button(controls, text='Test voice', command=lambda: self.say('Your offline voice is working.')).pack(side='left', padx=8)
-        ttk.Label(body, text='Activity').pack(anchor='w')
-        self.log = tk.Text(body, height=6, wrap='word', state='disabled', font=('Segoe UI', 10),
-                           bg='#ffffff', relief='flat', padx=10, pady=8)
-        self.log.pack(fill='x', pady=(5, 0))
-        ttk.Label(body, text='Keep this app open and the laptop awake for on-time reminders.').pack(anchor='w', pady=(10, 0))
+        from dashboard import Dashboard
+        self.dashboard = Dashboard(self)
         self.refresh()
         threading.Thread(target=self.speaker_loop, daemon=True).start()
         self.root.after(200, self.poll)
@@ -155,12 +90,15 @@ class Assistant:
         self.log.insert('end', f'{datetime.now():%H:%M:%S}  {text}\n')
         self.log.see('end')
         self.log.configure(state='disabled')
+        if hasattr(self, 'dashboard'):
+            self.dashboard.on_report(text)
 
     def say(self, text):
         self.speech.put(text)
 
     def speaker_loop(self):
         # A separate process owns the OS speech engine, avoiding GUI/thread driver conflicts.
+        from dashboard import console_python
         while not self.stop.is_set():
             try:
                 text = self.speech.get(timeout=0.3)
@@ -171,7 +109,7 @@ class Assistant:
                 with self.audio_lock:
                     if self.stop.is_set():
                         return
-                    result = subprocess.run([sys.executable, str(ROOT / 'app.py'), '--speak', text],
+                    result = subprocess.run([console_python(), str(ROOT / 'app.py'), '--speak', text],
                         capture_output=True, text=True, timeout=45,
                         creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0)
                     time.sleep(0.2)
@@ -464,7 +402,10 @@ class Assistant:
 
     def refresh(self):
         self.table.delete(*self.table.get_children())
-        for task in self.store.all():
+        tasks = self.store.all()
+        if hasattr(self, 'dashboard'):
+            self.dashboard.update_tasks(tasks)
+        for task in tasks:
             self.table.insert('', 'end', iid=str(task['id']), values=(task['title'],
                 datetime.fromtimestamp(task['due']).strftime('%d %b %Y %I:%M %p'), task['state']))
 
@@ -474,13 +415,18 @@ class Assistant:
         self.refresh()
 
     def handle_event(self, kind, value):
+        if kind.startswith('ui_'):
+            self.dashboard.handle_event(kind, value)
+            return
         if kind == 'models':
+            self.dashboard.ollama_status.set(f'Connected · {len(value)} local models found')
             self.models.configure(values=value)
             if not value:
                 self.report('No local models found. Download a local model with Ollama first.')
             elif self.model_name.get() not in value:
                 self.report('Select one of your installed models in the dropdown.')
         elif kind == 'model_error':
+            self.dashboard.ollama_status.set('Not connected · start Ollama and refresh')
             self.report(value)
             self.status.set(value)
         elif kind == 'status':
@@ -563,6 +509,7 @@ class Assistant:
             self.store.mark(task['id'], 'notified')
         if due_tasks:
             self.refresh()
+        self.dashboard.sync_state()
         if not self.stop.is_set():
             self.root.after(200, self.poll)
 
@@ -573,6 +520,7 @@ class Assistant:
             self.voice_stop.set()
             self.action_cancel.set()
             self.cycle_done.set()
+            self.dashboard.shutdown()
             self.store.db.close()
             self.root.destroy()
 

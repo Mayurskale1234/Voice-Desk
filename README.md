@@ -1,13 +1,25 @@
-# Laptop Voice Assistant — desktop control edition
+# Voice Desk — local desktop dashboard
 
 A Windows 10/11 student project for local voice commands, hands-free dictation,
 keyboard/mouse control, and persistent spoken reminders. Defaults are tailored to
 Python 3.12 and the user's existing `llama3.2:latest` model. All AI inference is local.
 
 This is a working implementation to test on your laptop, not a claim of universal
-computer control. Forty-eight automated tests cover command validation, task persistence,
+computer control. Fifty-one automated tests cover command validation, task persistence,
 confirmation flow, and mocked desktop execution. Real Windows input, microphone,
-speakers, GUI rendering, and Ollama accuracy have not been tested on your machine.
+speakers, GUI rendering, and Ollama accuracy have not been tested on your machine. The build environment also lacks a desktop display for visual rendering.
+
+## Open the dashboard without CMD
+
+Extract the ZIP and double-click **Start_Assistant.pyw**. This uses Windows' Python
+file association to open the app without a command window. Choose the Python 3.12
+installation containing your packages if Windows asks. This is Python source, not a
+bundled executable; Python and dependencies must still be installed.
+
+The dashboard has Assistant, Reminders, Commands, Activity, and Settings pages.
+Microphone selection, voice testing, model download, requirement checks, online
+switches, and Spotify connection are available under Settings. See **UI_GUIDE.md**
+for the first-run walkthrough. No additional UI package is required.
 
 ## Start with your existing installation
 
@@ -46,8 +58,8 @@ ollama list
 python app.py
 ```
 
-The default model is `llama3.2:latest`. You can choose another installed model using
-the dropdown. Common exact control phrases do not call Ollama at all.
+The default model is `llama3.2:latest`. Choose another installed model in Settings
+and click Save settings. Common exact control phrases do not call Ollama at all.
 
 6. Click **Test voice**. Then try a typed reminder before turning on hands-free mode.
 7. If recording reports a missing speech model, run this once with internet:
@@ -224,7 +236,7 @@ require a click. If yt-dlp is missing or the search fails, it opens the results 
 and explicitly says that it did not select/play a video. No media is downloaded.
 
 Spotify exact-song playback uses Spotify's official API, your Premium account, and
-one-time setup in **SPOTIFY_SETUP.md**. Requests such as `Ocean by Artist` search both
+one-time setup through Settings > Spotify connection (or **SPOTIFY_SETUP.md** for CLI setup). Requests such as `Ocean by Artist` search both
 title and artist; other requests use the first matching track. Include the artist to
 reduce ambiguous matches. The reply names the chosen track and player after Spotify
 accepts the command; it does not independently verify sound from the speakers.
@@ -314,7 +326,10 @@ models folder too, and manually merge custom settings into the new config.json.
 
 ## Project layout and tests
 
-- app.py: desktop interface, voice session, confirmations, task flow, grid overlay.
+- app.py: voice session, confirmations, task flow, grid overlay.
+- dashboard.py: local desktop pages, settings, and setup controls.
+- Start_Assistant.pyw: double-click Windows launcher.
+- UI_GUIDE.md: dashboard first-run instructions.
 - core.py: local Ollama JSON classification, reminder dates/database, original actions.
 - desktop.py: exact phrase parsing, command validation, fixed Windows handlers.
 - voice.py: offline cached model loading, microphone silence detection, transcription.

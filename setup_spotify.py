@@ -11,7 +11,7 @@ from spotify_control import auth_manager, REDIRECT_URI
 ROOT = Path(__file__).resolve().parent
 
 
-def authorize(manager):
+def authorize(manager, notify=print, cancel_event=None):
     state = secrets.token_urlsafe(32)
     response = {}
 
@@ -37,17 +37,19 @@ def authorize(manager):
             self.send_header('Content-Type', 'text/plain; charset=utf-8')
             self.send_header('Cache-Control', 'no-store')
             self.end_headers()
-            self.wfile.write(b'Return to your command window to finish Spotify setup. You may close this tab.')
+            self.wfile.write(b'Return to the voice assistant to finish Spotify setup. You may close this tab.')
 
     with HTTPServer(('127.0.0.1', 8888), Callback) as server:
         server.timeout = 0.5
         url = manager.get_authorize_url(state=state)
-        print('Opening Spotify sign-in. Complete it in your browser; do not paste credentials into chat.')
+        notify('Opening Spotify sign-in. Complete it in your browser, then return here.')
         if not webbrowser.open(url):
             raise RuntimeError('Could not open the browser. Set a Windows default browser and retry.')
         end = time.monotonic() + 180
-        while not response and time.monotonic() < end:
+        while not response and time.monotonic() < end and not (cancel_event and cancel_event.is_set()):
             server.handle_request()
+    if cancel_event and cancel_event.is_set():
+        raise RuntimeError('Spotify connection cancelled.')
     if not response or response.get('error'):
         raise RuntimeError('Spotify sign-in timed out or was declined. No playback was requested.')
     manager.get_access_token(code=response['code'], check_cache=False)

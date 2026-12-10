@@ -5,6 +5,9 @@ searches, and optional direct Spotify playback. The desktop-control commands and
 reminders remain available. Spotify playback is not connected until you complete
 these steps on your own Windows laptop.
 
+You can now perform account connection from **Settings > Spotify connection** in the
+desktop dashboard; see UI_GUIDE.md. The command-line method below remains available.
+
 ## 1. Check the additional packages
 
 Inside the extracted project folder, run:
