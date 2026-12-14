@@ -4,6 +4,8 @@ A voice assistant for Windows 10/11. You say "Assistant, …" and your laptop do
 
 Speech recognition (Whisper) and command understanding (Ollama) both run on your own computer, and no audio is saved or uploaded. Only the Google, YouTube and Spotify commands use the internet, and you can switch those off.
 
+**Teaching this?** The `learn/` folder has a 12-step course in which students rebuild Voice Desk from scratch with a coding agent, learning each part first. See the [course map](#course-map) below, or start with [learn/README.md](learn/README.md).
+
 ## Run it
 
 You need **Windows 10/11**, **Python 3.12** with tkinter (included in the python.org installer), and **[Ollama](https://ollama.com/download)**.
@@ -43,7 +45,7 @@ python app.py
 
 You can also double-click **`Start_Assistant.pyw`** to open it without a command window.
 
-**5. Try it.** Click **Test voice**, then **Start hands-free** and say:
+**5. Try it.** Click **Test speaking voice** (Settings page), then **Start hands-free** and say:
 
 > Assistant, open Notepad
 > Assistant, type Hello, this is my voice project.
@@ -95,6 +97,7 @@ Voice-Desk/
 ├── requirements-online.txt    optional yt-dlp + spotipy
 ├── UI_GUIDE.md                dashboard walkthrough
 ├── SPOTIFY_SETUP.md           Spotify setup
+├── learn/                     12-step course: teacher guide, tutor rules, one lesson per step
 └── test_*.py                  automated tests (no real keyboard/mouse input)
 ```
 
@@ -128,6 +131,25 @@ Typed commands and the **Record voice** button enter at `process_text()` in `app
 | Google / YouTube | `online.py` → `parse_online`, `run_online`, `youtube_play` |
 | Spotify playback | `spotify_control.py` → `SpotifyControl.run` |
 | Dashboard pages and settings | `dashboard.py` → `Dashboard` |
+
+## Course map
+
+Students rebuild the app from an empty folder in 12 steps. Each step has a lesson in [`learn/steps/`](learn/steps/) with the idea, an offline activity, design questions, explain-back questions, tinkering and a checklist. The teacher guide is [learn/README.md](learn/README.md).
+
+| Step | Students build | Big idea |
+|---|---|---|
+| [01 Talk back](learn/steps/01-talk-back/LESSON.md) | Type a sentence, the laptop says it | The GUI event loop; text-to-speech |
+| [02 Listen](learn/steps/02-listen/LESSON.md) | Record until you stop talking | Sound is numbers; loudness, thresholds |
+| [03 Speech to text](learn/steps/03-speech-to-text/LESSON.md) | Your words appear on screen | How a speech model works; offline AI |
+| [04 Wake word](learn/steps/04-wake-word/LESSON.md) | Hands-free, only reacts to "Assistant, …" | Threads; anchored pattern matching |
+| [05 Exact commands](learn/steps/05-exact-commands/LESSON.md) | Copy, new tab, volume up, type … | Allow-lists and validation |
+| [06 The right window](learn/steps/06-right-window/LESSON.md) | Commands land in the app you meant | Focus; refuse rather than guess |
+| [07 Local AI](learn/steps/07-local-ai/LESSON.md) | Free wording understood by Ollama | An LLM as a classifier; never trust its output |
+| [08 Reminders](learn/steps/08-reminders/LESSON.md) | Spoken reminders that survive restarts | Dates and times; databases |
+| [09 Confirm and grid](learn/steps/09-confirm-and-grid/LESSON.md) | "Confirm action" and a 3×3 click grid | Human in the loop; divide and conquer |
+| [10 Online services](learn/steps/10-online-services/LESSON.md) | Google, YouTube, Spotify search | URL encoding; privacy switches |
+| [11 Dashboard](learn/steps/11-dashboard/LESSON.md) | Pages, settings, a double-click launcher | Separating UI from logic |
+| [12 Spotify (bonus)](learn/steps/12-spotify/LESSON.md) | Play an exact song by voice | OAuth sign-in, tokens and scopes |
 
 ## Settings
 
