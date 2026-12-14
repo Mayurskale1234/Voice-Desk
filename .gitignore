@@ -8,3 +8,4 @@ venv/
 models/
 *.onnx
 startup_error.txt
+tasks.sqlite3
