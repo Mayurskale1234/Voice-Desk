@@ -86,5 +86,70 @@ class DesktopTests(unittest.TestCase):
             self.assertNotIn('/f', args)
 
 
+class MacDesktopTests(unittest.TestCase):
+    def mac(self):
+        return patch('desktop.sys.platform', 'darwin')
+
+    def test_mac_app_names_parse(self):
+        self.assertEqual(fast_command('open Safari'), Command('open_app', 'safari'))
+        self.assertEqual(fast_command('open TextEdit'), Command('open_app', 'notepad'))
+
+    def test_open_app_uses_open_a_with_fixed_name(self):
+        with self.mac(), patch('mac_desktop.subprocess.run') as run:
+            run.return_value.returncode = 0
+            Desktop({}).execute(Command('open_app', 'notepad'))
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0], ['open', '-a', 'TextEdit'])
+
+    def test_unknown_mac_app_rejected_before_running_anything(self):
+        with self.mac(), patch('mac_desktop.subprocess.run') as run:
+            with self.assertRaisesRegex(ValueError, 'not found'):
+                Desktop({}).execute(Command('open_app', 'paintshop'))
+            run.assert_not_called()
+
+    def test_mac_shortcuts_use_command_key(self):
+        desktop = Desktop({})
+        fake = MagicMock()
+        with self.mac(), patch.object(desktop, 'focus'), patch('mac_desktop.accessibility_trusted', return_value=True), \
+                patch.dict('sys.modules', {'pyautogui': fake}):
+            desktop.execute(Command('copy'), 123)
+            fake.hotkey.assert_called_once_with('command', 'c', interval=0.05)
+
+    def test_mac_typing_stops_if_app_changes(self):
+        desktop = Desktop({})
+        fake = MagicMock()
+        with self.mac(), patch.object(desktop, 'focus'), patch.object(desktop, 'foreground', return_value=456), \
+                patch('mac_desktop.accessibility_trusted', return_value=True), patch.dict('sys.modules', {'pyautogui': fake}):
+            with self.assertRaisesRegex(ValueError, 'Window changed'):
+                desktop.execute(Command('type', 'Hello'), 123)
+            fake.write.assert_not_called()
+
+    def test_mac_needs_accessibility_before_typing(self):
+        desktop = Desktop({})
+        fake = MagicMock()
+        with self.mac(), patch.object(desktop, 'focus'), patch('mac_desktop.accessibility_trusted', return_value=False), \
+                patch.dict('sys.modules', {'pyautogui': fake}):
+            with self.assertRaisesRegex(ValueError, 'Accessibility'):
+                desktop.execute(Command('type', 'Hello'), 123)
+            fake.write.assert_not_called()
+
+    def test_mac_media_and_window_actions_routed(self):
+        with self.mac(), patch('mac_desktop.media_key') as media, patch('mac_desktop.window_action') as window:
+            desktop = Desktop({})
+            desktop.execute(Command('volume_up'))
+            media.assert_called_once_with('volume_up')
+            with patch.object(desktop, 'focus'):
+                desktop.execute(Command('snap_left'), 123)
+            window.assert_called_once_with('snap_left', 123)
+
+    def test_mac_shutdown_is_the_normal_unforced_request(self):
+        with self.mac(), patch('mac_desktop.subprocess.run') as run:
+            run.return_value.returncode = 0
+            Desktop({}).execute(Command('shutdown'), confirmed=True)
+            self.assertEqual(run.call_args.args[0], ['osascript', '-e', 'tell application "System Events" to shut down'])
+        with self.mac(), self.assertRaisesRegex(ValueError, 'confirmation'):
+            Desktop({}).execute(Command('restart'))
+
+
 if __name__ == '__main__':
     unittest.main()

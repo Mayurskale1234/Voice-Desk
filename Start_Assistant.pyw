@@ -1,4 +1,4 @@
-"""Double-click on Windows to open the dashboard without a command window."""
+"""Double-click on Windows to open the dashboard without a command window. On macOS use Start_Assistant.command."""
 import os
 import runpy
 import sys

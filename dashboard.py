@@ -13,6 +13,14 @@ from tkinter import ttk, messagebox
 from desktop import Command
 
 ROOT = Path(__file__).resolve().parent
+MAC = sys.platform == 'darwin'
+UI_FAMILY = 'Helvetica Neue' if MAC else 'Segoe UI'
+MONO_FAMILY = 'Menlo' if MAC else 'Consolas'
+
+
+def font(size, weight='normal', family=None):
+    # Tk on macOS draws points at 72 dpi, so the same size looks smaller than on Windows.
+    return (family or UI_FAMILY, size + 2 if MAC else size, weight)
 BG, PANEL, SIDE = '#0b1220', '#142033', '#0e1828'
 TEXT, MUTED, ACCENT, BORDER = '#edf3fc', '#9aadc6', '#77e0c6', '#283b54'
 
@@ -85,12 +93,12 @@ class Dashboard:
     def style(self):
         s = ttk.Style()
         s.theme_use('clam')
-        s.configure('.', font=('Segoe UI', 10), background=BG, foreground=TEXT)
+        s.configure('.', font=font(10), background=BG, foreground=TEXT)
         s.configure('TFrame', background=BG)
         s.configure('TLabel', background=BG, foreground=TEXT)
         s.configure('TButton', background='#22364d', foreground=TEXT, borderwidth=0, padding=(12, 9))
         s.map('TButton', background=[('active', '#304966'), ('disabled', '#1b293b')], foreground=[('disabled', '#63778e')])
-        s.configure('Accent.TButton', background=ACCENT, foreground='#09251d', font=('Segoe UI', 10, 'bold'))
+        s.configure('Accent.TButton', background=ACCENT, foreground='#09251d', font=font(10, 'bold'))
         s.map('Accent.TButton', background=[('active', '#a1efda'), ('disabled', '#385d58')], foreground=[('disabled', '#8ba7a0')])
         s.configure('Stop.TButton', background='#462c39', foreground='#ffc5cf')
         s.map('Stop.TButton', background=[('active', '#603b4b')])
@@ -101,7 +109,7 @@ class Dashboard:
         s.map('TCheckbutton', background=[('active', PANEL)])
         s.configure('Treeview', background=PANEL, fieldbackground=PANEL, foreground=TEXT,
                     rowheight=34, borderwidth=0)
-        s.configure('Treeview.Heading', background='#1d3048', foreground=MUTED, padding=9, font=('Segoe UI', 9, 'bold'))
+        s.configure('Treeview.Heading', background='#1d3048', foreground=MUTED, padding=9, font=font(9, 'bold'))
         s.map('Treeview', background=[('selected', '#26584f')], foreground=[('selected', '#ffffff')])
         self.root.option_add('*TCombobox*Listbox.background', PANEL)
         self.root.option_add('*TCombobox*Listbox.foreground', TEXT)
@@ -109,7 +117,7 @@ class Dashboard:
     def label(self, parent, text=None, var=None, size=10, color=TEXT, bold=False, **kwargs):
         options = {'text': text} if var is None else {'textvariable': var}
         return tk.Label(parent, bg=parent.cget('bg'), fg=color,
-                        font=('Segoe UI', size, 'bold' if bold else 'normal'), anchor='w',
+                        font=font(size, 'bold' if bold else 'normal'), anchor='w',
                         justify='left', **options, **kwargs)
 
     def card(self, parent, **kwargs):
@@ -119,13 +127,19 @@ class Dashboard:
         sidebar = tk.Frame(self.root, bg=SIDE, width=180)
         sidebar.pack(side='left', fill='y')
         sidebar.pack_propagate(False)
-        self.label(sidebar, 'VOICE DESK', size=17, color=ACCENT, bold=True).pack(anchor='w', padx=20, pady=(26, 4))
+        self.label(sidebar, 'VOICE DESK', size=15 if MAC else 17, color=ACCENT, bold=True).pack(anchor='w', padx=20, pady=(26, 4))
         self.label(sidebar, 'Your local assistant', size=9, color=MUTED).pack(anchor='w', padx=20)
         self.nav = {}
         for name in ['Assistant', 'Reminders', 'Commands', 'Activity', 'Settings']:
-            button = tk.Button(sidebar, text=name, anchor='w', bg=SIDE, fg=MUTED, relief='flat',
-                activebackground=PANEL, activeforeground=TEXT, font=('Segoe UI', 11), padx=16, pady=12,
-                cursor='hand2', command=lambda n=name: self.show_page(n))
+            if MAC:
+                # macOS Tk buttons ignore background colours, so use a clickable label there.
+                button = tk.Label(sidebar, text=name, anchor='w', bg=SIDE, fg=MUTED, font=font(11),
+                                  padx=16, pady=12, cursor='hand2')
+                button.bind('<Button-1>', lambda _e, n=name: self.show_page(n))
+            else:
+                button = tk.Button(sidebar, text=name, anchor='w', bg=SIDE, fg=MUTED, relief='flat',
+                    activebackground=PANEL, activeforeground=TEXT, font=font(11), padx=16, pady=12,
+                    cursor='hand2', command=lambda n=name: self.show_page(n))
             button.pack(fill='x', padx=10, pady=(24 if name == 'Assistant' else 3, 0))
             self.nav[name] = button
         lower = tk.Frame(sidebar, bg=SIDE)
@@ -188,7 +202,7 @@ class Dashboard:
         self.label(composer, 'OR TYPE A COMMAND', size=9, color=MUTED, bold=True).pack(anchor='w', padx=16, pady=(12, 6))
         row = tk.Frame(composer, bg=PANEL)
         row.pack(fill='x', padx=16, pady=(0, 12))
-        app.input = ttk.Entry(row, font=('Segoe UI', 11))
+        app.input = ttk.Entry(row, font=font(11))
         app.input.pack(side='left', fill='x', expand=True, padx=(0, 8))
         app.input.bind('<Return>', lambda e: app.submit())
         app.send = ttk.Button(row, text='Send command', command=app.submit)
@@ -267,7 +281,7 @@ class Dashboard:
         self.label(page, 'Commands, results, and errors from this session. Audio is not saved.', color=MUTED).pack(anchor='w', pady=(0, 14))
         frame = self.card(page)
         frame.pack(fill='both', expand=True)
-        self.app.log = tk.Text(frame, wrap='word', state='disabled', font=('Consolas', 10),
+        self.app.log = tk.Text(frame, wrap='word', state='disabled', font=font(10, family=MONO_FAMILY),
                               bg=PANEL, fg=TEXT, relief='flat', padx=16, pady=16, selectbackground='#31576b')
         scrollbar = ttk.Scrollbar(frame, command=self.app.log.yview)
         self.app.log.configure(yscrollcommand=scrollbar.set)

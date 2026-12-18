@@ -13,8 +13,12 @@ ROOT = Path(__file__).resolve().parent
 
 
 def speak_process(text):
-    import pyttsx3
     config = json.loads((ROOT / 'config.json').read_text(encoding='utf-8'))
+    if sys.platform == 'darwin':
+        # The built-in macOS voice; pyttsx3's Mac driver is unreliable on recent Python.
+        subprocess.run(['say', '-r', str(config.get('speech_rate', 170)), text], check=True)
+        return
+    import pyttsx3
     engine = pyttsx3.init()
     engine.setProperty('rate', config.get('speech_rate', 170))
     engine.say(text)
@@ -34,6 +38,7 @@ from core import TaskStore, parse_command, resolve_due, run_action, ollama_api
 from desktop import Desktop, Command, fast_command, wake_command, grid_cell, CONFIRM_ACTIONS, UI_ACTIONS
 from voice import Voice
 from online import ONLINE_ACTIONS
+from dashboard import font
 
 
 class Assistant:
@@ -380,7 +385,7 @@ class Assistant:
             x0, y0, x1, y1 = grid_cell(self.grid_bounds, number)
             canvas.create_rectangle(x0, y0, x1, y1, outline='#67ffff', width=3)
             canvas.create_text((x0+x1)/2, (y0+y1)/2, text=str(number), fill='white',
-                               font=('Segoe UI', max(10, min(38, int((y1-y0)/2))), 'bold'))
+                               font=font(max(10, min(38, int((y1-y0)/2))), 'bold'))
 
     def save_task(self):
         if not self.pending:
