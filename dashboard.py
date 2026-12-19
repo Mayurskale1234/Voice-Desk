@@ -5,24 +5,18 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from datetime import datetime
 from pathlib import Path
 from tkinter import ttk, messagebox
+import claude_online
 from desktop import Command
+from theme import (Theme, meter_height, BODY, RAIL, PANEL, FIELD, INK, MUTED, WELL, WELL_KEY, WELL_TEXT,
+                   WELL_MUTED, SIGNAL, ACTION, STOP, GOOD, DISPLAY, DISPLAY_BOLD, TEXT_FACE, MONO)
 
 ROOT = Path(__file__).resolve().parent
-MAC = sys.platform == 'darwin'
-UI_FAMILY = 'Helvetica Neue' if MAC else 'Segoe UI'
-MONO_FAMILY = 'Menlo' if MAC else 'Consolas'
-
-
-def font(size, weight='normal', family=None):
-    # Tk on macOS draws points at 72 dpi, so the same size looks smaller than on Windows.
-    return (family or UI_FAMILY, size + 2 if MAC else size, weight)
-BG, PANEL, SIDE = '#0b1220', '#142033', '#0e1828'
-TEXT, MUTED, ACCENT, BORDER = '#edf3fc', '#9aadc6', '#77e0c6', '#283b54'
 
 
 def console_python():
@@ -51,9 +45,32 @@ def validated_settings(current, values, microphone):
                   speech_rate=rate, whisper_model=model, microphone_device=microphone,
                   ollama_model=values['ollama_model'].strip(),
                   spotify_client_id=values['spotify_client_id'].strip())
-    for key in ['allow_web', 'allow_youtube', 'allow_spotify']:
+    for key in ['allow_web', 'allow_youtube', 'allow_spotify', 'allow_screen_control']:
         result[key] = bool(values[key])
     return result
+
+
+def plain_error(text):
+    """Turn a raw exception into what went wrong and what to do about it."""
+    if 'urlopen error' in text:
+        return 'Can’t reach Ollama, the AI on this laptop. Open Ollama from the Start menu, then try again. Exact commands such as “Open Notepad” still work.'
+    if 'HTTP Error 404' in text:
+        return 'Ollama doesn’t have the AI model chosen in Settings. Pick an installed model there.'
+    return re.sub(r'^\w*(?:Error|Exception): ', '', text)
+
+
+def action_question(command, window_title):
+    """The question and detail to show before a risky action runs."""
+    if hasattr(command, 'detail'):
+        return command.question, command.detail
+    return {'close_tab': ('Close this tab?', window_title),
+            'close_window': ('Close this window?', window_title),
+            'close_app': (f'Close {command.value}?', 'All its windows will close. It may ask you to save your work.'),
+            'control_screen': (f'Take control to {command.value[:1].lower()}{command.value[1:].rstrip(".")}?', 'I’ll use the mouse and keyboard, and send what’s on screen to Claude. Esc stops it.'),
+            'lock': ('Lock this computer?', 'You will need to sign in again.'),
+            'shutdown': ('Shut down this computer?', 'Save your work first. It starts straight away.'),
+            'restart': ('Restart this computer?', 'Save your work first. It starts straight away.'),
+            }.get(command.name, (command.name.replace('_', ' ').capitalize() + '?', window_title))
 
 
 class Dashboard:
@@ -63,23 +80,30 @@ class Dashboard:
         self.setup_busy = False
         self.job_process = None
         self.spotify_devices = []
-        self.root.title('Voice Desk — Local laptop assistant')
-        self.root.geometry(f'{min(1120, self.root.winfo_screenwidth()-40)}x{min(820, self.root.winfo_screenheight()-70)}')
-        self.root.minsize(940, 650)
-        self.root.configure(bg=BG)
-        self.style()
-        self.ollama_status = tk.StringVar(value='Checking connection…')
-        self.spotify_status = tk.StringVar(value='Setup saved · not verified' if app.config.get('spotify_client_id') else 'Not connected')
-        self.voice_state = tk.StringVar(value='Ready when you are')
-        self.last_heard = tk.StringVar(value='Your spoken or typed command will appear here.')
-        self.last_result = tk.StringVar(value='Start with a simple command, such as “Open Notepad”.')
-        self.task_count = tk.StringVar(value='0')
-        self.next_task = tk.StringVar(value='No reminders scheduled')
-        self.wake_label = tk.StringVar(value='Say “' + app.config.get('wake_phrase', 'assistant') + '” before each command.')
+        self.shown_pending = None
+        self.banner = None
+        self.ask_context = ''
+        self.theme = Theme(self.root)
+        px = self.px = self.theme.px
+        self.root.title('Voice Desk')
+        self.root.iconphoto(True, self.theme.icon())
+        width = min(px(1080), self.root.winfo_screenwidth() - px(40))
+        height = min(px(760), self.root.winfo_screenheight() - px(90))
+        self.root.geometry(f'{width}x{height}')
+        self.root.minsize(min(px(880), width), min(px(620), height))
+        self.root.configure(bg=BODY)
+        self.ollama_status = tk.StringVar(value='Checking Ollama…')
+        self.spotify_status = tk.StringVar(value='Set up, not checked yet' if app.config.get('spotify_client_id') else 'Not connected')
+        self.voice_state = tk.StringVar(value='Ready')
+        self.voice_hint = tk.StringVar()
+        self.last_heard = tk.StringVar(value='Nothing yet')
+        self.last_result = tk.StringVar(value='Say or type a command, for example “Open Notepad”.')
+        self.next_task = tk.StringVar()
         self.service_label = tk.StringVar()
-        app.status = tk.StringVar(value='Ready. Choose voice or type a command below.')
-        app.preview = tk.StringVar(value='Reminder previews and actions awaiting confirmation appear here.')
-        app.alert = tk.StringVar(value='No reminders due.')
+        self.ask_title, self.ask_detail = tk.StringVar(), tk.StringVar()
+        app.status = tk.StringVar()
+        app.preview = tk.StringVar()
+        app.alert = tk.StringVar()
         self.build_shell()
         self.build_home()
         self.build_reminders()
@@ -89,282 +113,406 @@ class Dashboard:
         self.show_page('Assistant')
         self.update_services()
         self.root.bind('<Escape>', lambda e: app.stop_handsfree())
+        self.draw_meter()
 
-    def style(self):
-        s = ttk.Style()
-        s.theme_use('clam')
-        s.configure('.', font=font(10), background=BG, foreground=TEXT)
-        s.configure('TFrame', background=BG)
-        s.configure('TLabel', background=BG, foreground=TEXT)
-        s.configure('TButton', background='#22364d', foreground=TEXT, borderwidth=0, padding=(12, 9))
-        s.map('TButton', background=[('active', '#304966'), ('disabled', '#1b293b')], foreground=[('disabled', '#63778e')])
-        s.configure('Accent.TButton', background=ACCENT, foreground='#09251d', font=font(10, 'bold'))
-        s.map('Accent.TButton', background=[('active', '#a1efda'), ('disabled', '#385d58')], foreground=[('disabled', '#8ba7a0')])
-        s.configure('Stop.TButton', background='#462c39', foreground='#ffc5cf')
-        s.map('Stop.TButton', background=[('active', '#603b4b')])
-        s.configure('TEntry', fieldbackground='#0d1726', foreground=TEXT, insertcolor=TEXT, bordercolor=BORDER, padding=8)
-        s.configure('TCombobox', fieldbackground='#0d1726', foreground=TEXT, arrowcolor=ACCENT, padding=7)
-        s.map('TCombobox', fieldbackground=[('readonly', '#0d1726')], foreground=[('readonly', TEXT)])
-        s.configure('TCheckbutton', background=PANEL, foreground=TEXT, padding=(0, 5))
-        s.map('TCheckbutton', background=[('active', PANEL)])
-        s.configure('Treeview', background=PANEL, fieldbackground=PANEL, foreground=TEXT,
-                    rowheight=34, borderwidth=0)
-        s.configure('Treeview.Heading', background='#1d3048', foreground=MUTED, padding=9, font=font(9, 'bold'))
-        s.map('Treeview', background=[('selected', '#26584f')], foreground=[('selected', '#ffffff')])
-        self.root.option_add('*TCombobox*Listbox.background', PANEL)
-        self.root.option_add('*TCombobox*Listbox.foreground', TEXT)
+    # ---- building blocks -------------------------------------------------
 
-    def label(self, parent, text=None, var=None, size=10, color=TEXT, bold=False, **kwargs):
+    def back(self, parent):
+        if isinstance(parent, ttk.Widget):
+            return self.theme.style.lookup(str(parent.cget('style')) or 'TFrame', 'background')
+        return parent.cget('bg')
+
+    def label(self, parent, text=None, var=None, size=10, color=INK, bold=False, face=TEXT_FACE, wrap=False, **kwargs):
         options = {'text': text} if var is None else {'textvariable': var}
-        return tk.Label(parent, bg=parent.cget('bg'), fg=color,
-                        font=font(size, 'bold' if bold else 'normal'), anchor='w',
-                        justify='left', **options, **kwargs)
+        label = tk.Label(parent, bg=self.back(parent), fg=color, anchor='w', justify='left', bd=0, padx=0,
+                         font=(face, size, 'bold') if bold else (face, size), **options, **kwargs)
+        if wrap:
+            label.bind('<Configure>', lambda e: label.configure(wraplength=max(80, e.width)))
+        return label
 
-    def card(self, parent, **kwargs):
-        return tk.Frame(parent, bg=PANEL, highlightbackground=BORDER, highlightthickness=1, **kwargs)
+    def row(self, parent):
+        return tk.Frame(parent, bg=self.back(parent))
+
+    def panel(self, parent, style='Panel.TFrame', pad=(22, 18)):
+        return ttk.Frame(parent, style=style, padding=tuple(self.px(p) for p in pad))
+
+    def scrolling(self, page):
+        """A page body that scrolls with the wheel, so nothing is lost on short screens.
+
+        Returns the body and a function to call once the body is full.
+        """
+        canvas = tk.Canvas(page, bg=BODY, highlightthickness=0, yscrollincrement=self.px(40))
+        bar = ttk.Scrollbar(page, command=canvas.yview)
+        canvas.configure(yscrollcommand=bar.set)
+        bar.pack(side='right', fill='y', padx=(self.px(8), 0))
+        canvas.pack(side='left', fill='both', expand=True)
+        body = tk.Frame(canvas, bg=BODY)
+        window = canvas.create_window(0, 0, anchor='nw', window=body)
+        canvas.bind('<Configure>', lambda e: canvas.itemconfigure(window, width=e.width))
+        body.bind('<Configure>', lambda e: canvas.configure(scrollregion=canvas.bbox('all')))
+        tag = 'Wheel' + str(canvas)
+
+        def wheel(event):
+            if body.winfo_height() > canvas.winfo_height():
+                canvas.yview_scroll(-1 if event.delta > 0 else 1, 'units')
+            return 'break'
+
+        def attach(widget=canvas):
+            # First in line, so the wheel scrolls the page instead of changing a dropdown.
+            widget.bindtags((tag,) + widget.bindtags())
+            for child in widget.winfo_children():
+                attach(child)
+
+        canvas.bind_class(tag, '<MouseWheel>', wheel)
+        return body, attach
+
+    # ---- shell -----------------------------------------------------------
 
     def build_shell(self):
-        sidebar = tk.Frame(self.root, bg=SIDE, width=180)
-        sidebar.pack(side='left', fill='y')
-        sidebar.pack_propagate(False)
-        self.label(sidebar, 'VOICE DESK', size=15 if MAC else 17, color=ACCENT, bold=True).pack(anchor='w', padx=20, pady=(26, 4))
-        self.label(sidebar, 'Your local assistant', size=9, color=MUTED).pack(anchor='w', padx=20)
+        px = self.px
+        rail = tk.Frame(self.root, bg=RAIL, width=px(200))
+        rail.pack(side='left', fill='y')
+        rail.pack_propagate(False)
+        self.label(rail, 'Voice Desk', size=18, face=DISPLAY_BOLD).pack(anchor='w', padx=px(26), pady=(px(26), px(20)))
         self.nav = {}
         for name in ['Assistant', 'Reminders', 'Commands', 'Activity', 'Settings']:
-            if MAC:
-                # macOS Tk buttons ignore background colours, so use a clickable label there.
-                button = tk.Label(sidebar, text=name, anchor='w', bg=SIDE, fg=MUTED, font=font(11),
-                                  padx=16, pady=12, cursor='hand2')
-                button.bind('<Button-1>', lambda _e, n=name: self.show_page(n))
-            else:
-                button = tk.Button(sidebar, text=name, anchor='w', bg=SIDE, fg=MUTED, relief='flat',
-                    activebackground=PANEL, activeforeground=TEXT, font=font(11), padx=16, pady=12,
-                    cursor='hand2', command=lambda n=name: self.show_page(n))
-            button.pack(fill='x', padx=10, pady=(24 if name == 'Assistant' else 3, 0))
+            button = ttk.Button(rail, text=name, style='Nav.TButton', cursor='hand2',
+                                command=lambda n=name: self.show_page(n))
+            button.pack(fill='x', padx=px(12), pady=(0, px(4)))
             self.nav[name] = button
-        lower = tk.Frame(sidebar, bg=SIDE)
-        lower.pack(side='bottom', fill='x', padx=16, pady=20)
-        self.label(lower, 'AI ON YOUR LAPTOP', size=8, color=ACCENT, bold=True).pack(anchor='w', pady=(0, 7))
-        self.label(lower, var=self.service_label, size=9, color=MUTED, wraplength=145).pack(anchor='w', pady=(0, 18))
-        ttk.Button(lower, text='Stop listening', style='Stop.TButton', command=self.app.stop_handsfree).pack(fill='x')
-        self.label(lower, 'Esc also stops listening', size=8, color=MUTED).pack(anchor='w', pady=(6, 0))
-        main = tk.Frame(self.root, bg=BG)
-        main.pack(side='left', fill='both', expand=True, padx=24, pady=22)
-        self.title = tk.StringVar(value='Assistant')
-        header = tk.Frame(main, bg=BG)
-        header.pack(fill='x', pady=(0, 16))
-        self.label(header, var=self.title, size=23, bold=True).pack(side='left')
-        self.label(header, datetime.now().strftime('%A, %d %B'), size=10, color=MUTED).pack(side='right')
-        self.page_host = tk.Frame(main, bg=BG)
-        self.page_host.pack(fill='both', expand=True)
+        lower = tk.Frame(rail, bg=RAIL)
+        lower.pack(side='bottom', fill='x', padx=px(26), pady=px(22))
+        self.rail_stop = ttk.Button(lower, text='Stop listening', style='RailStop.TButton', command=self.app.stop_handsfree)
+        self.ollama_row = self.row(lower)
+        self.ollama_row.pack(fill='x')
+        self.dots = {color: self.theme.rounded(color, RAIL, 5, middle=0) for color in [MUTED, GOOD, STOP]}
+        self.ollama_dot = tk.Label(self.ollama_row, image=self.dots[MUTED], bg=RAIL, bd=0)
+        self.ollama_dot.pack(side='left', padx=(0, px(8)), pady=(px(4), 0), anchor='n')
+        self.label(self.ollama_row, var=self.ollama_status, size=9, wrap=True).pack(side='left', fill='x', expand=True)
+        self.ollama_retry = ttk.Button(lower, text='Check again', style='Rail.TButton', command=self.app.load_models)
+        self.service_text = self.label(lower, var=self.service_label, size=9, color=MUTED, wrap=True)
+        self.service_text.pack(fill='x', pady=(px(8), 0))
+        self.page_host = tk.Frame(self.root, bg=BODY)
+        self.page_host.pack(side='left', fill='both', expand=True, padx=px(24), pady=px(24))
+        self.page_host.grid_propagate(False)
         self.page_host.grid_rowconfigure(0, weight=1)
         self.page_host.grid_columnconfigure(0, weight=1)
         self.pages = {}
         for name in self.nav:
-            page = tk.Frame(self.page_host, bg=BG)
+            page = tk.Frame(self.page_host, bg=BODY)
             page.grid(row=0, column=0, sticky='nsew')
             self.pages[name] = page
-        footer = tk.Frame(main, bg=BG)
-        footer.pack(fill='x', pady=(12, 0))
-        self.label(footer, var=self.app.status, size=9, color=MUTED, wraplength=720).pack(fill='x')
+
+    def heading(self, page, title, note):
+        self.label(page, title, size=22, face=DISPLAY_BOLD).pack(anchor='w')
+        self.label(page, note, color=MUTED, wrap=True).pack(fill='x', pady=(self.px(2), self.px(16)))
 
     def show_page(self, name):
         self.page_name = name
-        self.title.set(name)
-        self.pages[name].tkraise()
-        for page, button in self.nav.items():
-            button.configure(bg='#20374b' if page == name else SIDE, fg=ACCENT if page == name else MUTED)
+        # Take the other pages away so Tab only reaches controls that are on screen.
+        for page, frame in self.pages.items():
+            if page == name:
+                frame.grid()
+            else:
+                frame.grid_remove()
+            self.nav[page].configure(style='NavOn.TButton' if page == name else 'Nav.TButton')
+
+    # ---- Assistant -------------------------------------------------------
 
     def build_home(self):
-        page, app = self.pages['Assistant'], self.app
-        hero = self.card(page)
-        hero.pack(fill='x', pady=(0, 12))
-        self.mic_canvas = tk.Canvas(hero, width=112, height=128, bg=PANEL, highlightthickness=0)
-        self.mic_canvas.pack(side='left', padx=(18, 8), pady=14)
-        self.mic_ring = self.mic_canvas.create_oval(10, 16, 102, 108, outline='#35566b', width=2)
-        self.mic_canvas.create_oval(43, 34, 69, 74, fill=ACCENT, outline=ACCENT)
-        self.mic_canvas.create_arc(34, 44, 78, 88, start=180, extent=180, style='arc', outline=ACCENT, width=3)
-        self.mic_canvas.create_line(56, 88, 56, 96, fill=ACCENT, width=3)
-        self.mic_canvas.create_line(44, 96, 68, 96, fill=ACCENT, width=3)
-        content = tk.Frame(hero, bg=PANEL)
-        content.pack(side='left', fill='both', expand=True, padx=(4, 18), pady=18)
-        self.label(content, 'VOICE CONTROL', size=9, color=ACCENT, bold=True).pack(anchor='w')
-        self.label(content, var=self.voice_state, size=21, bold=True).pack(anchor='w', pady=(3, 3))
-        self.label(content, var=self.wake_label, color=MUTED).pack(anchor='w', pady=(0, 12))
-        buttons = tk.Frame(content, bg=PANEL)
+        page, app, px = self.pages['Assistant'], self.app, self.px
+        well = self.panel(page, 'Well.TFrame', (26, 22))
+        well.pack(fill='both', expand=True)
+        self.state_label = self.label(well, var=self.voice_state, size=26, color=WELL_TEXT, face=DISPLAY_BOLD)
+        self.state_label.pack(fill='x')
+        self.label(well, var=self.voice_hint, size=11, color=WELL_MUTED, wrap=True).pack(fill='x', pady=(px(2), 0))
+        self.meter = tk.Canvas(well, height=px(48), bg=WELL, highlightthickness=0)
+        self.meter.pack(fill='both', expand=True, pady=(px(16), px(20)))
+        self.levels, self.bars, self.meter_moving = [], [], True
+        self.meter.bind('<Configure>', lambda e: self.layout_meter(e.width, e.height))
+        buttons = self.row(well)
         buttons.pack(fill='x')
-        app.handsfree = ttk.Button(buttons, text='Start hands-free', style='Accent.TButton', command=app.toggle_handsfree)
-        app.handsfree.pack(side='left', padx=(0, 8))
-        app.record = ttk.Button(buttons, text='Record once', command=app.listen)
+        app.handsfree = ttk.Button(buttons, text='Start hands-free', style='Signal.TButton', command=app.toggle_handsfree)
+        app.handsfree.pack(side='left', padx=(0, px(10)))
+        app.record = ttk.Button(buttons, text='Record one command', style='Well.TButton', command=app.listen)
         app.record.pack(side='left')
-        composer = self.card(page)
-        composer.pack(fill='x', pady=(0, 12))
-        self.label(composer, 'OR TYPE A COMMAND', size=9, color=MUTED, bold=True).pack(anchor='w', padx=16, pady=(12, 6))
-        row = tk.Frame(composer, bg=PANEL)
-        row.pack(fill='x', padx=16, pady=(0, 12))
-        app.input = ttk.Entry(row, font=font(11))
-        app.input.pack(side='left', fill='x', expand=True, padx=(0, 8))
+
+        composer = self.panel(page, pad=(16, 14))
+        composer.pack(side='bottom', fill='x')
+        app.send = ttk.Button(composer, text='Send', style='Primary.TButton', command=app.submit)
+        app.send.pack(side='right', padx=(px(10), 0))
+        app.input = ttk.Entry(composer, font=(TEXT_FACE, 11))
+        app.input.pack(side='left', fill='x', expand=True)
         app.input.bind('<Return>', lambda e: app.submit())
-        app.send = ttk.Button(row, text='Send command', command=app.submit)
-        app.send.pack(side='left')
-        self.label(composer, 'LAST COMMAND', size=8, color=ACCENT, bold=True).pack(anchor='w', padx=16)
-        self.label(composer, var=self.last_heard, color=TEXT, wraplength=690).pack(fill='x', padx=16, pady=(3, 12))
-        review = self.card(page)
-        review.pack(fill='x', pady=(0, 12))
-        self.label(review, 'REVIEW & CONFIRM', size=9, color=MUTED, bold=True).pack(anchor='w', padx=16, pady=(12, 6))
-        self.label(review, var=app.preview, wraplength=690).pack(fill='x', padx=16, pady=(0, 8))
-        row = tk.Frame(review, bg=PANEL)
-        row.pack(fill='x', padx=16, pady=(0, 12))
-        app.confirm = ttk.Button(row, text='Save reminder', command=app.save_task, state='disabled')
-        app.confirm.pack(side='left', padx=(0, 8))
-        self.confirm_action = ttk.Button(row, text='Confirm action', state='disabled', command=self.confirm_pending)
-        self.confirm_action.pack(side='left', padx=(0, 8))
-        ttk.Button(row, text='Cancel pending', command=lambda: self.control('cancel_action')).pack(side='left')
-        bottom = tk.Frame(page, bg=BG)
-        bottom.pack(fill='both', expand=True)
-        bottom.grid_columnconfigure(0, weight=1)
-        bottom.grid_columnconfigure(1, weight=2)
-        bottom.grid_rowconfigure(0, weight=1)
-        a = self.card(bottom)
-        a.grid(row=0, column=0, sticky='nsew', padx=(0, 10))
-        self.label(a, 'PENDING REMINDERS', size=9, color=MUTED, bold=True).pack(anchor='w', padx=16, pady=(12, 0))
-        self.label(a, var=self.task_count, size=27, color=ACCENT, bold=True).pack(anchor='w', padx=16)
-        self.label(a, var=self.next_task, size=9, color=MUTED, wraplength=230).pack(fill='x', padx=16, pady=(0, 12))
-        b = self.card(bottom)
-        b.grid(row=0, column=1, sticky='nsew')
-        self.label(b, 'LATEST RESULT', size=9, color=MUTED, bold=True).pack(anchor='w', padx=16, pady=(12, 8))
-        self.label(b, var=self.last_result, wraplength=400).pack(fill='x', padx=16, pady=(0, 12))
+        self.input_hint = self.label(composer, 'Type a command', size=11, color='#6b7683', cursor='xterm')
+        self.input_hint.configure(bg=FIELD)
+        self.input_hint.bind('<Button-1>', lambda e: app.input.focus_set())
+
+        self.ask = self.panel(page, 'Ask.TFrame', (26, 16))
+        self.ask_buttons = self.row(self.ask)
+        self.ask_buttons.pack(side='right', padx=(px(16), 0))
+        ttk.Button(self.ask_buttons, text='Cancel', style='AskNo.TButton',
+                   command=lambda: self.control('cancel_action')).pack(side='right')
+        app.confirm = ttk.Button(self.ask_buttons, text='Save reminder', style='Ask.TButton', command=app.save_task, state='disabled')
+        self.confirm_action = ttk.Button(self.ask_buttons, text='Confirm', style='Ask.TButton', command=self.confirm_pending)
+        self.label(self.ask, var=self.ask_title, size=14, face=DISPLAY_BOLD, wrap=True).pack(fill='x')
+        self.label(self.ask, var=self.ask_detail, color='#5a4a1c', wrap=True).pack(fill='x', pady=(px(2), 0))
+
+        self.talk = self.panel(page, pad=(26, 20))
+        self.talk.pack(fill='x', pady=px(14))
+        self.talk.grid_columnconfigure(1, weight=1)
+        self.label(self.talk, 'You', color=MUTED).grid(row=0, column=0, sticky='nw', padx=(0, px(22)), pady=(px(5), 0))
+        self.heard_label = self.label(self.talk, var=self.last_heard, size=15, color=MUTED, face=DISPLAY, wrap=True)
+        self.heard_label.grid(row=0, column=1, sticky='ew')
+        self.label(self.talk, 'Voice Desk', color=MUTED).grid(row=1, column=0, sticky='nw', padx=(0, px(22)), pady=(px(17), 0))
+        self.label(self.talk, var=self.last_result, size=12, wrap=True).grid(row=1, column=1, sticky='ew', pady=(px(14), 0))
+        self.label(self.talk, 'Next reminder', color=MUTED).grid(row=3, column=0, sticky='nw', padx=(0, px(22)), pady=(px(18), 0))
+        self.label(self.talk, var=self.next_task, wrap=True).grid(row=3, column=1, sticky='new', pady=(px(18), 0))
+
+    def layout_meter(self, width, height):
+        """Rebuild the bars for a new width. Bars grow up from the bottom edge."""
+        px, canvas = self.px, self.meter
+        canvas.delete('all')
+        step, base = px(7), height - 1
+        count = max(1, width // step)
+        self.levels = ([0.0]*count + self.levels)[-count:]
+        self.bars = [canvas.create_rectangle(i*step, base - px(3), i*step + px(4), base, width=0, fill=WELL_KEY)
+                     for i in range(count)]
+        self.speech_line = canvas.create_line(0, 0, width, 0, fill=WELL_MUTED, dash=(px(4), px(4)))
+        canvas.create_text(width, 0, anchor='ne', fill=WELL_MUTED, font=(TEXT_FACE, 9),
+                           text='Above the dashed line counts as speech')
+        self.meter_moving = True
+
+    def draw_meter(self):
+        """Show the real microphone level while recording, and stay still otherwise."""
+        if self.app.stop.is_set():
+            return
+        level = self.app.voice.level
+        if self.bars and (level or self.meter_moving):
+            self.levels = self.levels[1:] + [level]
+            self.meter_moving = any(self.levels)
+            canvas, px = self.meter, self.px
+            base = canvas.winfo_height() - 1
+            reach = base - px(22)
+            threshold = float(self.app.config.get('voice_threshold', 0.012))
+            # Amber means it is taking a command. While waiting for the wake phrase the meter stays blue.
+            waiting = not self.app.voice_stop.is_set() and not self.app.awake
+            loud = '#8fa3d6' if waiting else SIGNAL
+            for bar, value in zip(self.bars, self.levels):
+                x0, _, x1, _ = canvas.coords(bar)
+                canvas.coords(bar, x0, base - max(px(3), meter_height(value)*reach), x1, base)
+                canvas.itemconfigure(bar, fill=loud if value >= threshold else '#5a6c9e' if value else WELL_KEY)
+            y, width = base - meter_height(threshold)*reach, canvas.winfo_width()
+            canvas.coords(self.speech_line, 0, y, width, y)
+        self.root.after(40, self.draw_meter)
+
+    # ---- Reminders -------------------------------------------------------
 
     def build_reminders(self):
-        page, app = self.pages['Reminders'], self.app
-        self.label(page, 'Saved on this laptop. Keep the assistant open for spoken reminders.', color=MUTED).pack(anchor='w', pady=(0, 14))
-        self.label(page, var=app.alert, color=ACCENT, size=12, wraplength=710).pack(fill='x', pady=(0, 12))
-        frame = self.card(page)
+        page, app, px = self.pages['Reminders'], self.app, self.px
+        self.heading(page, 'Reminders', 'Voice Desk reads these aloud when they’re due, as long as it’s open and the laptop is awake.')
+        self.alert_label = self.label(page, var=app.alert, size=12, bold=True, color='#7a4b00', wrap=True)
+        row = tk.Frame(page, bg=BODY)
+        row.pack(side='bottom', fill='x', pady=(px(14), 0))
+        ttk.Button(row, text='Add a reminder', style='BodyPrimary.TButton',
+                   command=lambda: self.fill_command('Remind me to study in 10 minutes')).pack(side='left', padx=(0, px(10)))
+        self.cancel_task = ttk.Button(row, text='Cancel selected', style='Body.TButton', command=app.cancel, state='disabled')
+        self.cancel_task.pack(side='left')
+        frame = self.task_frame = self.panel(page, pad=(14, 8))
         frame.pack(fill='both', expand=True)
         app.table = ttk.Treeview(frame, columns=('task', 'due', 'state'), show='headings', height=8)
-        for col, label, width in [('task', 'TASK', 300), ('due', 'DUE · LAPTOP TIME', 205), ('state', 'STATUS', 100)]:
-            app.table.heading(col, text=label)
-            app.table.column(col, width=width, minwidth=80)
-        scroll = ttk.Scrollbar(frame, orient='vertical', command=app.table.yview)
+        for col, label, width in [('task', 'Reminder', 320), ('due', 'Due', 200), ('state', 'Status', 110)]:
+            app.table.heading(col, text=label, anchor='w')
+            app.table.column(col, width=px(width), minwidth=px(80), anchor='w', stretch=col == 'task')
+        app.table.tag_configure('done', foreground='#6b7683')
+        scroll = ttk.Scrollbar(frame, style='Panel.Vertical.TScrollbar', command=app.table.yview)
         app.table.configure(yscrollcommand=scroll.set)
         scroll.pack(side='right', fill='y')
         app.table.pack(side='left', fill='both', expand=True)
-        row = tk.Frame(page, bg=BG)
-        row.pack(fill='x', pady=(12, 0))
-        ttk.Button(row, text='Cancel selected', command=app.cancel).pack(side='left')
-        ttk.Button(row, text='Add a reminder', command=lambda: self.fill_command('Remind me to study in 10 minutes')).pack(side='right')
+        app.table.bind('<<TreeviewSelect>>', lambda e: self.cancel_task.configure(
+            state='normal' if any('done' not in app.table.item(i, 'tags') for i in app.table.selection()) else 'disabled'))
+        self.no_tasks = self.label(frame, 'No reminders yet. Try “Remind me to stretch in 2 minutes”.', size=12, color=MUTED)
+
+    # ---- Commands --------------------------------------------------------
 
     def build_commands(self):
-        page = self.pages['Commands']
-        self.label(page, 'Double-click an example to put it in the command box. It will not run until you send it.', color=MUTED, wraplength=720).pack(fill='x', pady=(0, 14))
-        tree = ttk.Treeview(page, columns=('group', 'example'), show='headings')
-        tree.heading('group', text='CONTROL')
-        tree.heading('example', text='EXAMPLE COMMAND')
-        tree.column('group', width=170)
-        tree.column('example', width=520)
-        examples = [('Applications', 'Open Notepad'), ('Dictation', 'Type This is my project.'),
-                    ('Editing', 'Select all'), ('Windows', 'Switch window'), ('Browser', 'Next tab'),
-                    ('Mouse', 'Show grid'), ('Mouse', 'Grid five'), ('Mouse', 'Click'),
-                    ('Scroll', 'Scroll down'), ('Audio', 'Volume up'),
-                    ('Google', 'Search Google for Python tutorials'), ('YouTube', 'Search YouTube for science experiments'),
-                    ('YouTube', 'Play relaxing piano music on YouTube'),
-                    ('Spotify', 'Play Yellow by Coldplay on Spotify'), ('Spotify', 'Pause Spotify'),
-                    ('Reminders', 'Remind me to stretch in 2 minutes'), ('Reminders', 'Save reminder')]
-        for row in examples:
-            tree.insert('', 'end', values=row)
-        tree.pack(fill='both', expand=True)
-        tree.bind('<Double-1>', lambda e: self.fill_command(tree.item(tree.selection()[0], 'values')[1]) if tree.selection() else None)
-        self.label(page, 'In hands-free mode, begin with your wake phrase. Spotify playback needs account setup.', color=MUTED, wraplength=720).pack(fill='x', pady=(12, 0))
+        page, px = self.pages['Commands'], self.px
+        self.heading(page, 'Commands', 'Click one to put it in the command box. Nothing runs until you send it. In hands-free mode, say your wake phrase first.')
+        body, attach = self.scrolling(page)
+        groups = [('Any app', ['Open Notepad', 'Switch to Chrome', 'Close Notepad', 'Close all apps']),
+                  ('Any file or folder', ['Open Downloads', 'Open file report', 'Open folder projects', 'Find homework']),
+                  ('Change files', ['Rename draft to final report', 'Move homework to Documents', 'Delete file old report']),
+                  ('Computer', ['Bluetooth settings', 'Brightness up', 'Take a screenshot', 'Lock computer']),
+                  ('Whole tasks on screen', ['Take control and search Google for whales', 'Take control and turn on night light']),
+                  ('Write for me', ['Write an essay on AI', 'Write a short poem about rain', 'Write an email to my teacher about being late']),
+                  ('Typing and editing', ['Type This is my project.', 'Select all', 'Copy', 'Undo']),
+                  ('Windows', ['Switch window', 'Snap left', 'Show desktop']),
+                  ('Browser', ['New tab', 'Next tab', 'Go back', 'Scroll down']),
+                  ('Mouse', ['Show grid', 'Grid five', 'Click', 'Hide grid']),
+                  ('Sound', ['Volume up', 'Mute', 'Pause music', 'Next track']),
+                  ('Google and YouTube', ['Search Google for Python tutorials', 'Search YouTube for science experiments',
+                                          'Play relaxing piano music on YouTube']),
+                  ('Spotify', ['Search Spotify for Ocean', 'Play Yellow by Coldplay on Spotify', 'Pause Spotify']),
+                  ('Reminders', ['Remind me to stretch in 2 minutes', 'Save reminder', 'Show my tasks'])]
+        for column in range(3):
+            body.grid_columnconfigure(column, weight=1, uniform='groups')
+        for index, (title, phrases) in enumerate(groups):
+            card = self.panel(body, pad=(10, 14))
+            card.grid(row=index//3, column=index % 3, sticky='nsew', pady=(0, px(12)),
+                      padx=[(0, px(8)), (px(4), px(4)), (px(8), 0)][index % 3])
+            self.label(card, title, size=12, face=DISPLAY_BOLD).pack(anchor='w', padx=px(10), pady=(0, px(6)))
+            for phrase in phrases:
+                ttk.Button(card, text=self.fold(phrase), style='Phrase.TButton', cursor='hand2',
+                           command=lambda p=phrase: self.fill_command(p)).pack(fill='x')
+        attach()
+
+    @staticmethod
+    def fold(phrase, limit=25):
+        """Buttons do not wrap on their own, so split long phrases over two lines."""
+        if len(phrase) <= limit:
+            return phrase
+        cut = phrase.rfind(' ', 0, limit + 1)
+        return phrase[:cut] + '\n' + phrase[cut+1:]
+
+    # ---- Activity --------------------------------------------------------
 
     def build_activity(self):
-        page = self.pages['Activity']
-        self.label(page, 'Commands, results, and errors from this session. Audio is not saved.', color=MUTED).pack(anchor='w', pady=(0, 14))
-        frame = self.card(page)
+        page, px = self.pages['Activity'], self.px
+        self.heading(page, 'Activity', 'Commands, results and errors since you opened Voice Desk. Audio is never saved.')
+        ttk.Button(page, text='Clear this list', style='Body.TButton', command=self.clear_activity).pack(side='bottom', anchor='w', pady=(px(14), 0))
+        frame = self.panel(page, pad=(10, 10))
         frame.pack(fill='both', expand=True)
-        self.app.log = tk.Text(frame, wrap='word', state='disabled', font=font(10, family=MONO_FAMILY),
-                              bg=PANEL, fg=TEXT, relief='flat', padx=16, pady=16, selectbackground='#31576b')
-        scrollbar = ttk.Scrollbar(frame, command=self.app.log.yview)
-        self.app.log.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side='right', fill='y')
+        self.app.log = tk.Text(frame, wrap='word', state='disabled', font=(MONO, 10), bg=PANEL, fg=INK, relief='flat',
+                              highlightthickness=0, padx=px(12), pady=px(10), spacing3=px(5),
+                              selectbackground=ACTION, selectforeground='#ffffff', height=5)
+        bar = ttk.Scrollbar(frame, style='Panel.Vertical.TScrollbar', command=self.app.log.yview)
+        self.app.log.configure(yscrollcommand=bar.set)
+        bar.pack(side='right', fill='y')
         self.app.log.pack(fill='both', expand=True)
-        ttk.Button(page, text='Clear activity view', command=self.clear_activity).pack(anchor='e', pady=(12, 0))
+
+    # ---- Settings --------------------------------------------------------
+
+    def settings_card(self, body, title):
+        card = self.panel(body, pad=(24, 18))
+        card.pack(fill='x', pady=(0, self.px(14)))
+        card.grid_columnconfigure(0, minsize=self.px(270))
+        card.grid_columnconfigure(1, weight=1)
+        card.grid_columnconfigure(2, minsize=self.px(160))
+        self.label(card, title, size=14, face=DISPLAY_BOLD).grid(row=0, column=0, columnspan=3, sticky='w', pady=(0, self.px(6)))
+        return card
+
+    def field(self, card, row, title, note, widget, button=None):
+        px = self.px
+        words = self.row(card)
+        words.grid(row=row, column=0, sticky='new', padx=(0, px(20)), pady=px(8))
+        self.label(words, title).pack(anchor='w')
+        if note:
+            self.label(words, note, size=9, color=MUTED, wraplength=px(250)).pack(anchor='w')
+        if widget:
+            widget.grid(row=row, column=1, sticky='new', pady=px(8))
+        if button:
+            button.grid(row=row, column=2, sticky='new', padx=(px(10), 0), pady=px(8))
 
     def build_settings(self):
-        page, app = self.pages['Settings'], self.app
-        # Scrollable settings keep every control accessible on short laptop screens.
-        canvas = tk.Canvas(page, bg=BG, highlightthickness=0)
-        scrollbar = ttk.Scrollbar(page, command=canvas.yview)
-        canvas.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side='right', fill='y')
-        canvas.pack(side='left', fill='both', expand=True)
-        body = tk.Frame(canvas, bg=BG)
-        window = canvas.create_window(0, 0, anchor='nw', window=body)
-        canvas.bind('<Configure>', lambda e: canvas.itemconfigure(window, width=e.width))
-        body.bind('<Configure>', lambda e: canvas.configure(scrollregion=canvas.bbox('all')))
-        self.label(body, 'Stop listening before changing settings. Changes are saved on this laptop.', color=MUTED, wraplength=700).pack(fill='x', pady=(0, 14))
+        page, app, px = self.pages['Settings'], self.app, self.px
+        self.heading(page, 'Settings', 'Stop listening before you change anything. Settings are saved on this laptop.')
+        bar = tk.Frame(page, bg=BODY)
+        bar.pack(side='bottom', fill='x', pady=(px(14), 0))
+        ttk.Button(bar, text='Save settings', style='BodyPrimary.TButton', command=self.save_settings).pack(side='left', padx=(0, px(14)))
+        self.setup_status = tk.StringVar()
+        self.label(bar, var=self.setup_status, color=MUTED, wrap=True).pack(side='left', fill='x', expand=True)
+        area = tk.Frame(page, bg=BODY)
+        area.pack(fill='both', expand=True)
+        body, attach = self.scrolling(area)
         self.vars = {}
-        general = self.card(body)
-        general.pack(fill='x', pady=(0, 12))
-        general.grid_columnconfigure(1, weight=1)
-        self.label(general, 'VOICE & LOCAL AI', size=10, color=ACCENT, bold=True).grid(row=0, column=0, columnspan=3, sticky='w', padx=16, pady=14)
-        app.model_name = tk.StringVar(value=app.config.get('ollama_model', ''))
-        app.models = ttk.Combobox(general, textvariable=app.model_name, state='readonly', values=[app.model_name.get()])
-        self.label(general, 'Ollama model', color=MUTED).grid(row=1, column=0, sticky='w', padx=16, pady=6)
-        app.models.grid(row=1, column=1, sticky='ew', padx=8, pady=6)
-        ttk.Button(general, text='Refresh', command=app.load_models).grid(row=1, column=2, padx=16)
-        self.label(general, var=self.ollama_status, size=9, color=MUTED).grid(row=2, column=1, sticky='w', padx=8, pady=(0, 6))
+        for key, default in [('wake_phrase', 'assistant'), ('voice_threshold', 0.012), ('max_utterance_seconds', 12),
+                             ('speech_rate', 170), ('whisper_model', 'base.en'), ('spotify_client_id', '')]:
+            self.vars[key] = tk.StringVar(value=str(app.config.get(key, default)))
+
+        card = self.settings_card(body, 'Listening')
+        self.field(card, 1, 'Wake phrase', 'The word that starts every command.', ttk.Entry(card, textvariable=self.vars['wake_phrase']))
         self.microphones = {'Default microphone': None}
         selected = 'Default microphone'
         if app.config.get('microphone_device') is not None:
-            selected = f"Configured input ({app.config['microphone_device']})"
+            selected = f"Microphone {app.config['microphone_device']}"
             self.microphones[selected] = app.config['microphone_device']
         self.mic_name = tk.StringVar(value=selected)
-        self.mic_select = ttk.Combobox(general, textvariable=self.mic_name, state='readonly', values=list(self.microphones))
-        self.label(general, 'Microphone', color=MUTED).grid(row=3, column=0, sticky='w', padx=16, pady=6)
-        self.mic_select.grid(row=3, column=1, sticky='ew', padx=8, pady=6)
-        ttk.Button(general, text='Find inputs', command=self.find_microphones).grid(row=3, column=2, padx=16)
-        fields = [('wake_phrase', 'Wake phrase', 'assistant'), ('voice_threshold', 'Sensitivity threshold', 0.012),
-                  ('max_utterance_seconds', 'Maximum recording (s)', 12), ('speech_rate', 'Speaking speed', 170),
-                  ('whisper_model', 'Speech model', 'base.en')]
-        for row, (key, label, default) in enumerate(fields, 4):
-            self.vars[key] = tk.StringVar(value=str(app.config.get(key, default)))
-            self.label(general, label, color=MUTED).grid(row=row, column=0, sticky='w', padx=16, pady=6)
-            widget = ttk.Combobox(general, textvariable=self.vars[key], values=['base.en', 'small.en'], state='readonly') if key == 'whisper_model' else ttk.Entry(general, textvariable=self.vars[key])
-            widget.grid(row=row, column=1, columnspan=2, sticky='ew', padx=(8, 16), pady=6)
-        row = tk.Frame(general, bg=PANEL)
-        row.grid(row=9, column=0, columnspan=3, sticky='ew', padx=16, pady=14)
-        ttk.Button(row, text='Test speaking voice', command=lambda: app.say('Your offline voice is working.')).pack(side='left', padx=(0, 8))
-        ttk.Button(row, text='Download speech model', command=self.download_model).pack(side='left')
-        services = self.card(body)
-        services.pack(fill='x', pady=(0, 12))
-        self.label(services, 'ONLINE SERVICES', size=10, color=ACCENT, bold=True).pack(anchor='w', padx=16, pady=(14, 6))
-        self.label(services, 'AI stays local. Enabled services use internet for searches and playback.', color=MUTED, wraplength=670).pack(fill='x', padx=16, pady=(0, 8))
-        flags = tk.Frame(services, bg=PANEL)
-        flags.pack(fill='x', padx=16, pady=(0, 12))
-        for key, name in [('allow_web', 'Google & websites'), ('allow_youtube', 'YouTube'), ('allow_spotify', 'Spotify')]:
+        self.mic_select = ttk.Combobox(card, textvariable=self.mic_name, state='readonly', values=list(self.microphones))
+        self.field(card, 2, 'Microphone', None, self.mic_select, ttk.Button(card, text='Find microphones', command=self.find_microphones))
+        self.field(card, 3, 'Speech line', 'The dashed line on the meter, 0.001 to 0.2. Lower it if your voice is missed, raise it in a noisy room.',
+                   ttk.Entry(card, textvariable=self.vars['voice_threshold']))
+        self.field(card, 4, 'Longest command', 'In seconds, 3 to 30.', ttk.Entry(card, textvariable=self.vars['max_utterance_seconds']))
+        self.field(card, 5, 'Speech recognition', 'base.en is faster, small.en is more accurate. Download after changing.',
+                   ttk.Combobox(card, textvariable=self.vars['whisper_model'], values=['base.en', 'small.en'], state='readonly'),
+                   ttk.Button(card, text='Download', command=self.download_model))
+
+        card = self.settings_card(body, 'Answering')
+        app.model_name = tk.StringVar(value=app.config.get('ollama_model', ''))
+        app.models = ttk.Combobox(card, textvariable=app.model_name, state='readonly', values=[app.model_name.get()])
+        self.field(card, 1, 'AI model', 'Runs in Ollama on this laptop.', app.models, ttk.Button(card, text='Refresh list', command=app.load_models))
+        self.field(card, 2, 'Speaking speed', '80 is slow, 300 is fast.', ttk.Entry(card, textvariable=self.vars['speech_rate']),
+                   ttk.Button(card, text='Test voice', command=lambda: app.say('Your offline voice is working.')))
+
+        card = self.settings_card(body, 'Online services')
+        self.label(card, 'Searches and playback use the internet, and you can turn each one off.',
+                   color=MUTED, wrap=True).grid(row=1, column=0, columnspan=3, sticky='ew', pady=(0, px(8)))
+        flags = self.row(card)
+        flags.grid(row=2, column=0, columnspan=3, sticky='w')
+        for key, name in [('allow_web', 'Google and websites'), ('allow_youtube', 'YouTube'), ('allow_spotify', 'Spotify')]:
             self.vars[key] = tk.BooleanVar(value=app.config.get(key, False))
-            ttk.Checkbutton(flags, text=name, variable=self.vars[key]).pack(side='left', padx=(0, 20))
-        spotify = self.card(body)
-        spotify.pack(fill='x', pady=(0, 12))
-        self.label(spotify, 'SPOTIFY CONNECTION', size=10, color=ACCENT, bold=True).pack(anchor='w', padx=16, pady=(14, 5))
-        self.label(spotify, var=self.spotify_status, color=MUTED, wraplength=670).pack(fill='x', padx=16, pady=(0, 10))
-        self.label(spotify, 'Client ID · from your Spotify developer app', size=9, color=MUTED).pack(anchor='w', padx=16)
-        self.vars['spotify_client_id'] = tk.StringVar(value=app.config.get('spotify_client_id', ''))
-        ttk.Entry(spotify, textvariable=self.vars['spotify_client_id']).pack(fill='x', padx=16, pady=(5, 8))
-        row = tk.Frame(spotify, bg=PANEL)
-        row.pack(fill='x', padx=16, pady=(0, 8))
-        ttk.Button(row, text='Connect Spotify', command=self.connect_spotify).pack(side='left', padx=(0, 8))
-        ttk.Button(row, text='Setup instructions', command=self.open_spotify_guide).pack(side='left')
+            ttk.Checkbutton(flags, text=name, variable=self.vars[key]).pack(side='left', padx=(0, px(26)))
+
+        card = self.settings_card(body, 'Controlling the screen')
+        self.label(card, 'Say “take control and …” for a whole task. Claude chooses each step, so the words on your screen are sent to '
+                   'Anthropic over the internet. It asks before sending, buying or deleting. You pay Anthropic per use.',
+                   color=MUTED, wrap=True).grid(row=1, column=0, columnspan=3, sticky='ew', pady=(0, px(8)))
+        self.vars['allow_screen_control'] = tk.BooleanVar(value=app.config.get('allow_screen_control', True))
+        ttk.Checkbutton(card, text='Allow Voice Desk to control the screen', variable=self.vars['allow_screen_control']).grid(row=2, column=0, columnspan=3, sticky='w')
+        self.claude_key = tk.StringVar()
+        self.claude_status = tk.StringVar(value='A key is saved in Windows.' if claude_online.saved_key() else 'No key saved yet.')
+        self.field(card, 3, 'Claude key', 'From platform.claude.com. Kept in Windows Credential Manager, not in a file.',
+                   ttk.Entry(card, textvariable=self.claude_key, show='•'), ttk.Button(card, text='Save and test', command=self.save_claude_key))
+        line = self.row(card)
+        line.grid(row=4, column=1, columnspan=2, sticky='ew', pady=px(6))
+        ttk.Button(line, text='Remove key', command=self.remove_claude_key).pack(side='left', padx=(0, px(14)))
+        self.label(line, var=self.claude_status, color=MUTED, wrap=True).pack(side='left', fill='x', expand=True)
+
+        card = self.settings_card(body, 'Spotify playback')
+        self.label(card, var=self.spotify_status, color=MUTED, wrap=True).grid(row=1, column=0, columnspan=3, sticky='ew', pady=(0, px(6)))
+        self.field(card, 2, 'Client ID', 'From your Spotify developer app. Needs Spotify Premium.',
+                   ttk.Entry(card, textvariable=self.vars['spotify_client_id']),
+                   ttk.Button(card, text='How to get one', command=self.open_spotify_guide))
+        ttk.Button(card, text='Connect Spotify', command=self.connect_spotify).grid(row=3, column=1, sticky='w', pady=px(8))
         self.player_name = tk.StringVar(value=app.config.get('spotify_device_name', ''))
-        self.player_select = ttk.Combobox(spotify, textvariable=self.player_name, state='readonly')
-        self.player_select.pack(fill='x', padx=16, pady=(0, 8))
-        ttk.Button(spotify, text='Use selected player', command=self.save_player).pack(anchor='w', padx=16, pady=(0, 14))
-        self.setup_status = tk.StringVar(value='Ready. Setup results will also appear in Activity.')
-        self.label(body, var=self.setup_status, color=MUTED, wraplength=700).pack(fill='x', pady=(0, 10))
-        row = tk.Frame(body, bg=BG)
-        row.pack(fill='x', pady=(0, 12))
-        ttk.Button(row, text='Save settings', style='Accent.TButton', command=self.save_settings).pack(side='left', padx=(0, 8))
-        ttk.Button(row, text='Check installed requirements', command=self.diagnostics).pack(side='left')
+        self.player_select = ttk.Combobox(card, textvariable=self.player_name, state='readonly')
+        self.field(card, 4, 'Play on', 'Connect first, then choose this laptop.', self.player_select,
+                   ttk.Button(card, text='Use this player', command=self.save_player))
+
+        card = self.settings_card(body, 'Something not working?')
+        self.field(card, 1, 'Check setup', 'Looks for missing parts and changes nothing. Results appear in Activity.', None,
+                   ttk.Button(card, text='Check setup', command=self.diagnostics))
+        attach()
+
+    def save_claude_key(self):
+        if not self.idle_for_setup():
+            return
+        try:
+            if self.claude_key.get().strip():
+                claude_online.save_key(self.claude_key.get())
+                self.claude_key.set('')  # Never keep it on screen or in memory longer than needed.
+            elif not claude_online.ready():
+                raise ValueError('Paste your Claude key first.')
+        except Exception as exc:
+            self.claude_status.set(str(exc))
+            return
+        self.claude_status.set('Key saved. See below for the test result.')
+        model = self.app.config.get('control_model') or claude_online.MODEL
+        self.start_job('Checking the Claude key…', lambda: claude_online.Claude(model).check())
+
+    def remove_claude_key(self):
+        claude_online.remove_key()
+        self.claude_key.set('')
+        self.claude_status.set('No key saved.')
 
     def idle_for_setup(self):
         app = self.app
@@ -385,9 +533,8 @@ class Dashboard:
             self.app.config.update(updated)
             if old_model != updated['whisper_model']:
                 self.app.voice.model = None
-            self.wake_label.set('Say “' + updated['wake_phrase'] + '” before each command.')
             self.update_services()
-            self.setup_status.set('Settings saved. You can use the assistant now.')
+            self.setup_status.set('Settings saved.')
             self.app.report('Settings saved.')
             return True
         except Exception as exc:
@@ -473,7 +620,7 @@ class Dashboard:
                 raise ValueError('Spotify did not return player information. Check account access and internet.') from None
             devices = [d for d in devices if d.get('id') and not d.get('is_restricted')]
             self.app.events.put(('ui_spotify_ready', devices))
-            return 'Spotify connected. Select your laptop player below, then click Use selected player.' if devices else 'Connected, but no players found. Open Spotify and start a song, then click Connect Spotify again.'
+            return 'Spotify connected. Choose this laptop under Play on, then click Use this player.' if devices else 'Connected, but no players found. Open Spotify and start a song, then click Connect Spotify again.'
         self.start_job('Connecting Spotify…', work)
 
     def save_player(self):
@@ -493,21 +640,23 @@ class Dashboard:
         self.app.config.update(updated)
         self.vars['allow_spotify'].set(True)
         self.update_services()
-        self.spotify_status.set('Connected · ' + device.get('name', 'Selected player'))
+        self.spotify_status.set('Connected. Playing on ' + device.get('name', 'Selected player'))
         self.setup_status.set('Player saved. Try a Spotify playback command in Assistant.')
 
     def open_spotify_guide(self):
         dialog = tk.Toplevel(self.root)
         dialog.title('Connect Spotify')
-        dialog.geometry('570x320')
+        dialog.geometry(f'{self.px(600)}x{self.px(400)}')
         dialog.configure(bg=PANEL)
-        self.label(dialog, 'One-time Spotify setup', size=18, bold=True).pack(anchor='w', padx=22, pady=(22, 12))
-        self.label(dialog, '1. Create an app in the Spotify Developer Dashboard.\n2. Register the redirect address below.\n3. Paste its Client ID in Settings, then click Connect Spotify.\n4. Sign in in your browser and choose your laptop player.\n\nSpotify Premium is required. No client secret is needed.', wraplength=520, color=MUTED).pack(fill='x', padx=22)
+        side = self.px(26)
+        self.label(dialog, 'Connect Spotify once', size=18, face=DISPLAY_BOLD).pack(anchor='w', padx=side, pady=(self.px(24), self.px(12)))
+        self.label(dialog, '1. Create an app in the Spotify Developer Dashboard.\n2. Add the redirect address below to it.\n3. Paste its Client ID in Settings, then click Connect Spotify.\n4. Sign in in your browser, then choose this laptop under Play on.\n\nYou need Spotify Premium. You don’t need a client secret.', wrap=True, color=MUTED).pack(fill='x', padx=side)
         field = ttk.Entry(dialog)
         field.insert(0, 'http://127.0.0.1:8888/callback')
         field.configure(state='readonly')
-        field.pack(fill='x', padx=22, pady=14)
-        ttk.Button(dialog, text='Open Spotify Developer Dashboard', command=lambda: webbrowser.open('https://developer.spotify.com/dashboard')).pack(anchor='w', padx=22)
+        field.pack(fill='x', padx=side, pady=self.px(16))
+        ttk.Button(dialog, text='Open Spotify Developer Dashboard', style='Primary.TButton',
+                   command=lambda: webbrowser.open('https://developer.spotify.com/dashboard')).pack(anchor='w', padx=side)
 
     def handle_event(self, kind, value):
         if kind == 'ui_microphones':
@@ -522,7 +671,7 @@ class Dashboard:
                 self.player_select.current(0)
             else:
                 self.player_name.set('')
-            self.spotify_status.set('Connected · select your player' if value else 'Connected · no available players')
+            self.spotify_status.set('Connected. Choose a player below.' if value else 'Connected, but no players are open.')
         elif kind == 'ui_job_log':
             self.app.report(value)
         elif kind == 'ui_job_status':
@@ -536,44 +685,155 @@ class Dashboard:
                 messagebox.showerror('Setup needs attention', value, parent=self.root)
 
     def update_services(self):
-        enabled = [name for key, name in [('allow_web', 'Web'), ('allow_youtube', 'YouTube'), ('allow_spotify', 'Spotify')] if self.app.config.get(key)]
-        self.service_label.set('Online: ' + ', '.join(enabled) if enabled else 'Online services off')
+        enabled = [name for key, name in [('allow_web', 'Google'), ('allow_youtube', 'YouTube'), ('allow_spotify', 'Spotify')] if self.app.config.get(key)]
+        self.service_label.set('Online: ' + ', '.join(enabled) if enabled else 'Online services are off')
+        self.meter_moving = True  # Redraw once, in case the speech line moved.
+
+    def show_ollama(self, connected, text):
+        self.ollama_status.set(text)
+        self.ollama_dot.configure(image=self.dots[GOOD if connected else STOP])
+        if connected:
+            self.ollama_retry.pack_forget()
+        else:
+            self.ollama_retry.pack(anchor='w', pady=(self.px(8), 0), before=self.service_text)
 
     def update_tasks(self, tasks):
         pending = [task for task in tasks if task['state'] == 'pending']
-        self.task_count.set(str(len(pending)))
-        self.next_task.set((pending[0]['title'][:70] + '\n' + datetime.fromtimestamp(pending[0]['due']).strftime('%d %b · %I:%M %p')) if pending else 'No reminders scheduled')
+        self.nav['Reminders'].configure(text='Reminders' + (f'  ({len(pending)})' if pending else ''))
+        if pending:
+            self.next_task.set(pending[0]['title'][:70] + ', ' + datetime.fromtimestamp(pending[0]['due']).strftime('%a %d %b at %I:%M %p'))
+        else:
+            self.next_task.set('None set')
+        self.cancel_task.configure(state='disabled')
+        if tasks:
+            self.no_tasks.place_forget()
+        else:
+            self.no_tasks.place(relx=0.5, rely=0.45, anchor='center')
+
+    def wake(self):
+        return self.app.config.get('wake_phrase', 'assistant').capitalize()
+
+    def sync_pending(self):
+        """Show the confirmation panel only while something is waiting for an answer."""
+        app, action = self.app, self.app.pending_action
+        seconds = int(action[2] - time.monotonic()) if action else 0
+        waiting = None if app.busy and not (app.agent and action) else app.pending or (action if seconds > 0 else None)
+        if waiting is not self.shown_pending:
+            self.shown_pending = waiting
+            self.ask.pack_forget()
+            app.confirm.pack_forget()
+            self.confirm_action.pack_forget()
+            if waiting is not None:
+                if waiting is action:
+                    title, self.ask_context = action_question(action[0], app.desktop.title(action[1]))
+                    button = self.confirm_action
+                else:
+                    title = f'Remind you: {waiting[0]}?'
+                    self.ask_detail.set(f'{waiting[1]:%A, %d %B at %I:%M %p}. Or say “{self.wake()}, save reminder”.')
+                    button = app.confirm
+                self.ask_title.set(title)
+                self.last_result.set('Waiting for your answer above.')
+                button.pack(side='right', padx=(0, self.px(10)))
+                self.ask.pack(fill='x', pady=(self.px(14), 0), before=self.talk)
+        if waiting is not None and waiting is action:
+            self.ask_detail.set(f'{self.ask_context}\nOr say “{self.wake()}, confirm action”. Expires in {seconds} seconds.')
 
     def sync_state(self):
         app = self.app
+        listening = not app.voice_stop.is_set()
         if self.setup_busy:
-            state, color = 'Setup in progress', MUTED
+            state, hint, color = 'Setting up', self.setup_status.get(), SIGNAL
+        elif app.agent and app.pending_action:
+            state, hint, color = 'Waiting for your yes', 'It carries on once you answer below. No answer means no.', SIGNAL
+        elif app.agent:
+            state, hint, color = 'Using your screen', app.status.get().rstrip('.…') + '. Press Esc or move the mouse to stop.', SIGNAL
         elif app.speaking.is_set():
-            state, color = 'Speaking', ACCENT
-        elif app.busy:
-            state, color = 'Working on your request', '#f4cf82'
-        elif not app.voice_stop.is_set():
-            state, color = 'Hands-free is on', ACCENT
+            state, hint, color = 'Speaking', 'Wait for the reply to finish before your next command.', WELL_TEXT
+        elif listening and not app.busy and app.voice.model is None:
+            state, hint, color = 'Getting ready', 'Loading speech recognition. This takes a few seconds.', WELL_TEXT
+        elif listening and not app.busy and not app.awake:
+            state, color = f'Waiting for “{self.wake()}”', WELL_TEXT
+            hint = f'Say “{self.wake()}”, then your command. Anything else is ignored.'
+        elif app.voice.level:
+            state, hint, color = 'Listening', 'Say one command, then pause.', SIGNAL
+        elif app.busy or listening:
+            state, hint, color = 'Working on it', app.status.get(), SIGNAL
         else:
-            state, color = 'Ready when you are', MUTED
+            state, color = 'Ready', WELL_TEXT
+            hint = f'Start hands-free, then say “{self.wake()}, open Notepad”.'
         self.voice_state.set(state)
-        self.mic_canvas.itemconfigure(self.mic_ring, outline=color)
-        self.confirm_action.configure(state='normal' if app.pending_action and not app.busy else 'disabled')
+        self.voice_hint.set(hint)
+        self.state_label.configure(fg=color)
+        app.handsfree.configure(style='WellStop.TButton' if listening else 'Signal.TButton')
+        if listening and self.page_name != 'Assistant':
+            self.rail_stop.pack(fill='x', pady=(0, self.px(16)), before=self.ollama_row)
+        else:
+            self.rail_stop.pack_forget()
+        if app.alert.get() and not self.alert_label.winfo_manager():
+            self.alert_label.pack(fill='x', pady=(0, self.px(12)), before=self.task_frame)
+        if app.input.get() or self.root.focus_get() is app.input:
+            self.input_hint.place_forget()
+        else:
+            self.input_hint.place(in_=app.input, x=self.px(11), rely=0.5, anchor='w')
+        self.sync_pending()
+        if self.last_result.get() == '…' and not app.busy:
+            self.last_result.set('Done.')
+
+    def show_control(self, active):
+        """While the screen is being controlled: this window steps aside and a banner stays on top."""
+        if not active:
+            if self.banner:
+                self.banner.destroy()
+                self.banner = None
+            self.root.deiconify()
+            self.root.lift()
+            return
+        self.root.iconify()
+        if self.banner:
+            return
+        self.banner_text = tk.StringVar(value='Looking at the screen…')
+        box = self.banner = tk.Toplevel(self.root, bg=WELL)
+        box.overrideredirect(True)
+        box.attributes('-topmost', True, '-alpha', 0.94)
+        tk.Label(box, textvariable=self.banner_text, bg=WELL, fg=SIGNAL, font=(DISPLAY_BOLD, 13), anchor='w').pack(fill='x', padx=self.px(20), pady=(self.px(10), 0))
+        tk.Label(box, text='Voice Desk is using your computer. Press Esc or move the mouse to stop.', bg=WELL, fg=WELL_TEXT,
+                 font=(TEXT_FACE, 10), anchor='w').pack(fill='x', padx=self.px(20), pady=(0, self.px(10)))
+        width = self.px(560)
+        box.geometry(f'{width}x{self.px(66)}+{(self.root.winfo_screenwidth() - width) // 2}+{self.px(6)}')
+        box.update_idletasks()
+        # Clicks pass straight through the banner, and it never takes the keyboard.
+        import ctypes
+        user = ctypes.windll.user32
+        user.GetParent.restype = ctypes.c_void_p
+        handle = ctypes.c_void_p(user.GetParent(ctypes.c_void_p(box.winfo_id())) or box.winfo_id())
+        user.SetWindowLongW(handle, -20, user.GetWindowLongW(handle, -20) | 0x80000 | 0x20 | 0x8000000 | 0x80)
+
+    def show_step(self, text):
+        if self.banner:
+            self.banner_text.set(text if len(text) < 62 else text[:60] + '…')
+
+    def show_wake(self, awake):
+        """The wake phrase was heard on its own, or no command followed it."""
+        self.last_result.set('Yes? Say your command now.' if awake
+                             else f'I didn’t catch a command. Say “{self.wake()}” to try again.')
 
     def on_report(self, text):
         if text.startswith('You: '):
             self.last_heard.set(text[5:])
+            self.heard_label.configure(fg=INK)
+            self.last_result.set('…')
         else:
-            self.last_result.set(text[:350])
+            self.last_result.set(plain_error(text)[:350])
 
     def fill_command(self, text):
         self.show_page('Assistant')
         self.app.input.delete(0, 'end')
         self.app.input.insert(0, text)
         self.app.input.focus_set()
+        self.app.input.icursor('end')
 
     def control(self, name):
-        if self.app.busy:
+        if self.app.busy and not (self.app.agent and self.app.pending_action):
             return
         try:
             self.app.handle_control(Command(name), self.app.target())

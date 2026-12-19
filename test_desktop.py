@@ -1,7 +1,7 @@
 import threading
 import unittest
 from unittest.mock import MagicMock, patch
-from desktop import Command, Desktop, fast_command, validate, wake_command, grid_cell
+from desktop import Command, Desktop, fast_command, hear, validate, wake_command, grid_cell
 from core import validate_intent
 from test_core import intent
 
@@ -29,6 +29,38 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(wake_command('Assistant, open Chrome.'), 'open Chrome.')
         self.assertIsNone(wake_command('assistants open chrome'))
 
+    def test_greeting_before_wake_phrase_is_allowed(self):
+        self.assertEqual(wake_command('Hey Assistant, open Notepad.'), 'open Notepad.')
+        self.assertIsNone(wake_command('Tell the assistant to open Notepad'))
+
+    def test_pause_after_wake_phrase_keeps_the_command(self):
+        self.assertEqual(hear('Assistant.'), ('awake', 'Assistant.'))
+        self.assertEqual(hear('Open Notepad.', awake=True), ('run', 'Open Notepad.'))
+        self.assertEqual(hear('Open Notepad.', awake=False), ('ignored', 'Open Notepad.'))
+        self.assertEqual(hear('', awake=True), ('ignored', ''))
+        self.assertEqual(hear('Assistant, copy', awake=True), ('run', 'copy'))
+
+    def test_natural_wording_works_without_model(self):
+        notepad = Command('open_app', 'notepad')
+        for text, expected in {'Could you open Notepad, please?': notepad, 'OpenNote Pad.': notepad,
+                               'launch the notepad': notepad, 'open note pad for me': notepad,
+                               'Can you make it louder?': Command('volume_up'),
+                               'please turn the volume down': Command('volume_down'),
+                               'close this window': Command('close_window')}.items():
+            with self.subTest(text=text):
+                self.assertEqual(fast_command(text), expected)
+
+    def test_polite_words_inside_dictation_and_searches_are_kept(self):
+        self.assertEqual(fast_command('type thanks for me please'), Command('type', 'thanks for me please'))
+        self.assertEqual(fast_command('please type see you now'), Command('type', 'see you now'))
+        self.assertEqual(fast_command('search Google for the beatles'), Command('web_search', 'the beatles'))
+
+    def test_approval_needs_the_exact_phrase(self):
+        self.assertEqual(fast_command('confirm action'), Command('confirm_action'))
+        for text in ['could you confirm action please', 'confirm the action', 'confirmaction']:
+            with self.subTest(text=text):
+                self.assertIsNone(fast_command(text))
+
     def test_invalid_operations_and_domains_rejected(self):
         for cmd in [Command('shell', 'echo test'), Command('website', 'file:///C:/'),
                     Command('website', 'example.com/path'), Command('grid', '10'),
@@ -49,6 +81,8 @@ class DesktopTests(unittest.TestCase):
     def test_close_needs_confirmation_before_execution(self):
         with self.assertRaisesRegex(ValueError, 'confirmation'):
             Desktop({}).execute(Command('close_window'), 123)
+        with self.assertRaisesRegex(ValueError, 'confirmation'):
+            Desktop({}).execute(Command('close_app', 'Word'), 123)
 
     def test_cancel_event_blocks_execution(self):
         event = threading.Event()
@@ -66,10 +100,10 @@ class DesktopTests(unittest.TestCase):
         desktop = Desktop({})
         fake = MagicMock()
         with patch('desktop.sys.platform', 'win32'), patch.object(desktop, 'focus') as focus, \
-                patch.object(desktop, 'foreground', return_value=123), patch.dict('sys.modules', {'pyautogui': fake}):
+                patch.object(desktop, 'foreground', return_value=123), patch.dict('sys.modules', {'pyautogui': fake}), patch('desktop.put_text', return_value=True) as typed:
             desktop.execute(Command('type', 'Hello there'), 123)
             focus.assert_called_once_with(123)
-            fake.write.assert_called_once_with('Hello there', interval=0.02)
+            self.assertEqual(typed.call_args.args[0], 'Hello there')
             fake.press.assert_not_called()
 
     def test_web_disabled_before_browser_request(self):
@@ -84,6 +118,15 @@ class DesktopTests(unittest.TestCase):
             args = run.call_args.args[0]
             self.assertEqual(args[1:], ['/s', '/t', '0'])
             self.assertNotIn('/f', args)
+
+
+
+class MishearingTests(unittest.TestCase):
+    def test_common_mishearings_of_app_names(self):
+        self.assertEqual(fast_command('switch to Crow'), Command('switch_to', 'Chrome'))
+        self.assertEqual(fast_command('close crew'), Command('close_app', 'Chrome'))
+        self.assertEqual(fast_command('Open Spatifia'), Command('open_item', 'Spotify'))
+        self.assertEqual(fast_command('switch to Crowbar'), Command('switch_to', 'Crowbar'))
 
 
 class MacDesktopTests(unittest.TestCase):

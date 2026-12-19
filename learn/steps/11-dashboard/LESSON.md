@@ -3,7 +3,7 @@
 > **You'll build:** a real app. A sidebar with **Assistant, Reminders, Commands, Activity and Settings** pages, a live status ("Hands-free is on", "Speaking"…), a settings page with checks, setup buttons, and a `Start_Assistant.pyw` you can double-click.
 > **Time:** about 90 minutes
 > **Starts from:** your step 10
-> **Reference:** the finished `dashboard.py` → `Dashboard`, `build_shell`, `show_page`, `validated_settings`, `save_settings`, `start_job`, `run_script`, `sync_state`; `Start_Assistant.pyw`; `check_setup.py`
+> **Reference:** the finished `dashboard.py` → `Dashboard`, `build_shell`, `show_page`, `validated_settings`, `save_settings`, `start_job`, `run_script`, `sync_state`; `theme.py` (colours and widget styles; optional extra); `Start_Assistant.pyw`; `check_setup.py`
 
 ## 1. Learn the idea
 

@@ -2,7 +2,7 @@
 
 A voice assistant for Windows 10/11 and macOS. You say "Assistant, …" and your laptop does it: open apps and folders, type what you say, press keys, scroll, click, control windows and music, search Google/YouTube/Spotify, and set spoken reminders.
 
-Speech recognition (Whisper) and command understanding (Ollama) both run on your own computer, and no audio is saved or uploaded. Only the Google, YouTube and Spotify commands use the internet, and you can switch those off.
+Speech recognition (Whisper) and command understanding (Ollama) both run on your own computer, and no audio is saved or uploaded. Only the Google, YouTube and Spotify commands and [screen control](#let-it-use-the-screen) use the internet, and you can switch those off.
 
 **Teaching this?** The `learn/` folder has a 12-step course in which students rebuild Voice Desk from scratch with a coding agent, learning each part first. See the [course map](#course-map) below, or start with [learn/README.md](learn/README.md).
 
@@ -45,7 +45,7 @@ python app.py
 
 You can also double-click **`Start_Assistant.pyw`** to open it without a command window.
 
-**5. Try it.** Click **Test speaking voice** (Settings page), then **Start hands-free** and say:
+**5. Try it.** Click **Test voice** (Settings page), then **Start hands-free** and say:
 
 > Assistant, open Notepad
 > Assistant, type Hello, this is my voice project.
@@ -66,12 +66,17 @@ Commands work the same, with Mac equivalents: "open Notepad" opens TextEdit, "op
 
 ## What you can say
 
-Start every command with **"Assistant,"** in hands-free mode. Say one command at a time, then pause.
+Start every command with **"Assistant,"** in hands-free mode. Say one command at a time, then pause. "Hey Assistant" works too, and so does pausing after "Assistant".
 
 | Area | Example phrases |
 |---|---|
 | Apps | open Notepad · open Chrome · open Word · open Visual Studio Code · open Spotify app |
-| Folders | open Documents · open Downloads · open Desktop |
+| Any app | open WhatsApp · switch to Chrome · close Calculator · close it · close all apps except Chrome *(closing asks first)* |
+| Any file or folder | open Downloads · open file science report · open folder projects · find maths homework |
+| Change files | rename draft to final report · move homework to Documents · delete file old report *(always asks first)* |
+| Computer | Bluetooth settings · brightness up · take a screenshot |
+| Whole tasks on screen | take control and search Google for whales |
+| Write for me | write an essay on AI · write a short poem about rain · write an email to my teacher about being late · type the rest |
 | Dictation | type Hello, this is my project. |
 | Editing | copy · paste · cut · select all · undo · redo · save · find |
 | Keys | press enter · press tab · press escape · page down · home · end |
@@ -88,6 +93,26 @@ Start every command with **"Assistant,"** in hands-free mode. Say one command at
 
 Closing windows, lock, restart and shut down only run after you say **"Assistant, confirm action"** within 45 seconds. Moving the mouse to the top-left corner of the screen stops any further mouse/keyboard actions (the PyAutoGUI fail-safe).
 
+## Let it write for you
+
+Say “Assistant, write an essay on AI”. The AI on this laptop writes the text, so nothing is sent online, and Voice Desk puts it where your cursor is. If the cursor isn't in a text box, it uses an empty Notepad page. You can give a length or tone: “write a funny 100 word story about a cat”.
+
+- Words that aren't a request are typed as you say them: “type Hello, Sam”.
+- It never sends, posts or saves the text. Read it first: a small AI can get facts wrong.
+- Press Esc to stop typing, then say “Assistant, type the rest”. If you switch windows while it is writing, click where you want the text and say “Assistant, type it”.
+- Text goes in by pasting, because some apps (such as Notepad) garble letters typed one by one. Whatever you had copied is put back afterwards.
+
+## Let it use the screen
+
+Say “Assistant, take control and search Google for whales”. Voice Desk looks at the window in front, does one step with the real mouse and keyboard, looks again, and carries on until the task is done. A request with two parts, such as “open Notepad and type hello”, is offered the same way and waits for your yes.
+
+- **It needs Claude.** Claude chooses each step. Add your own key under Settings → Controlling the screen; you pay Anthropic per use. The key is kept in Windows Credential Manager.
+- **What is sent:** your task, the steps so far, and the names, text and typed contents of the controls in the window in front. No pictures and no sound. Password boxes are never read.
+- **Which apps:** all of them, except Claude and Voice Desk itself. Terminals, password managers, Windows Security and similar apps need your yes before they are read, and again before every click, key or text in them.
+- **To stop it:** press Esc, move the mouse, or say “Assistant, stop”. A banner stays at the top while it works.
+- **It asks first** before steps that look like sending, buying, deleting, signing in, accepting or installing, and before opening websites you didn't mention. This goes by the words on the button, so watch it when a task matters.
+- It stops after 30 steps or 5 minutes. Some apps and games don't tell Windows what is on screen, and it can't use those.
+
 ## How the code is organised
 
 ```
@@ -96,8 +121,15 @@ Voice-Desk/
 ├── Start_Assistant.command    double-click launcher on macOS
 ├── app.py                     entry point: voice session, command flow, confirmations, grid overlay
 ├── dashboard.py               the window: Assistant, Reminders, Commands, Activity, Settings pages
+├── theme.py                   colours, fonts and rounded widget styles for the window
 ├── voice.py                   microphone recording, silence detection, offline Whisper transcription
 ├── desktop.py                 exact phrases → commands, and the Windows keyboard/mouse/window actions
+├── computer.py                finds and opens any app, file, folder, window or settings page by name
+├── agent.py                   whole tasks on screen: look, choose a step, check it, do it, look again
+├── screen.py                  reads the controls in a window; real mouse and typing
+├── writer.py                  writes text with the local AI and types it where the cursor is
+├── claude_online.py           asks Claude for the next step; keeps the key in Windows Credential Manager
+├── file_changes.py            renames, moves and recycles one confirmed file or folder
 ├── mac_desktop.py             the macOS versions: front app, open -a, ⌘ shortcuts, media keys, window moves
 ├── core.py                    local Ollama for free-form wording, reminder dates, task database
 ├── online.py                  Google, YouTube and Spotify search commands
@@ -144,6 +176,8 @@ Typed commands and the **Record voice** button enter at `process_text()` in `app
 | Google / YouTube | `online.py` → `parse_online`, `run_online`, `youtube_play` |
 | Spotify playback | `spotify_control.py` → `SpotifyControl.run` |
 | Dashboard pages and settings | `dashboard.py` → `Dashboard` |
+| Live voice meter | `voice.py` → `Voice.level`, `dashboard.py` → `draw_meter` |
+| Colours and fonts | `theme.py` |
 
 ## Course map
 
@@ -176,6 +210,8 @@ Change settings on the dashboard's **Settings** page, or close the app and edit 
 | `voice_threshold` | lower (e.g. `0.006`) if a quiet voice isn't picked up; raise it in a noisy room |
 | `wake_phrase` | the word that starts every command (default `assistant`) |
 | `allow_web`, `allow_youtube`, `allow_spotify` | set to `false` to keep it fully offline |
+| `allow_screen_control` | set to `false` to turn off screen control |
+| `control_model` | Claude model for screen control (default `claude-opus-5-5`) |
 | `applications` | extra apps by name, e.g. `"obs": "C:/Program Files/obs-studio/bin/64bit/obs64.exe"` |
 | `folders`, `chrome_path` | override folder and Chrome locations |
 
@@ -208,5 +244,5 @@ The tests cover command checks, reminders, confirmations and the app flow, with 
 
 - Reminders only fire while the app is open (minimizing it is fine) and the laptop is awake.
 - Admin windows and the Windows sign-in/UAC screens ignore its input. On a Mac, password fields and the login screen ignore it.
-- The grid clicks where you point it. The app can't see or find buttons on its own.
+- The grid clicks where you point it. Finding buttons on its own needs [screen control](#let-it-use-the-screen).
 - Mouse and grid control use the primary monitor only.
