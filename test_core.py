@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
-from core import TaskStore, validate_intent, resolve_due, run_action, parse_command
+from core import TaskStore, validate_intent, resolve_due, run_action, parse_command, quick_reminder
 
 
 def intent(**kwargs):
@@ -25,6 +25,18 @@ class CoreTests(unittest.TestCase):
     def test_relative_delay_crosses_midnight(self):
         self.assertEqual(resolve_due(intent(time='', delay_minutes=2), datetime(2026, 12, 3, 23, 59)),
                          datetime(2026, 12, 4, 0, 1))
+
+    def test_simple_delays_do_not_need_the_model(self):
+        for text, title, minutes in [('Remind me to stretch in 1 minute.', 'stretch', 1),
+                                     ('remind me to call mum in an hour', 'call mum', 60),
+                                     ('in twenty minutes, remind me to check the oven', 'check the oven', 20),
+                                     ('could you remind me in half an hour to drink water please', 'drink water', 30)]:
+            with self.subTest(text=text):
+                found = quick_reminder(text)
+                self.assertEqual((found['title'], found['delay_minutes']), (title, minutes))
+        for text in ['remind me to stretch', 'remind me to study at 5 pm', 'remind me to rest in 0 minutes', 'open Notepad']:
+            with self.subTest(text=text):
+                self.assertIsNone(quick_reminder(text))
 
     def test_missing_time_rejected(self):
         with self.assertRaises(ValueError):

@@ -4,7 +4,7 @@ from dashboard import validated_settings
 
 VALUES = {'wake_phrase': 'assistant', 'voice_threshold': '0.012', 'max_utterance_seconds': '12',
           'speech_rate': '170', 'whisper_model': 'base.en', 'ollama_model': 'llama3.2:latest',
-          'spotify_client_id': '', 'allow_web': True, 'allow_youtube': True, 'allow_spotify': False}
+          'spotify_client_id': '', 'allow_web': True, 'allow_youtube': True, 'allow_spotify': False, 'allow_screen_control': True}
 
 
 class SettingsTests(unittest.TestCase):

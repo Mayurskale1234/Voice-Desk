@@ -1,4 +1,5 @@
 """Headless event-flow checks; no GUI window, microphone, or OS input is created."""
+import queue
 import threading
 import time
 import unittest
@@ -12,6 +13,9 @@ def fake_app():
     app.action_cancel = threading.Event()
     app.pending = None
     app.pending_action = None
+    app.agent = None
+    app.draft = ''
+    app.dashboard = MagicMock()
     app.preview = MagicMock()
     app.confirm = MagicMock()
     app.say = MagicMock()
@@ -65,6 +69,51 @@ class FlowTests(unittest.TestCase):
         app.handle_control(Command('enter'), 123)
         app.execute_control.assert_not_called()
         app.finish.assert_called_once()
+
+
+    def run_handsfree(self, utterances):
+        """Run the real loop on made-up recordings: (seconds of audio or None, words heard)."""
+        app = fake_app()
+        app.stop, app.voice_stop, app.cycle_done = threading.Event(), threading.Event(), MagicMock()
+        app.speaking, app.speech, app.events = threading.Event(), queue.Queue(), queue.Queue()
+        app.busy, app.awake, app.config = False, False, {}
+        app.target = lambda: 123
+        app.voice = MagicMock()
+        steps, checked = iter(utterances), []
+        current = {}
+        def record(stop_event, status=None):
+            step = next(steps, None)
+            if step is None:
+                stop_event.set()
+                return None
+            current['words'] = step[1]
+            return None if step[0] is None else [0.0] * int(step[0] * 16000)
+        def transcribe(audio):
+            checked.append(len(audio) / 16000)
+            return current['words']
+        app.voice.record.side_effect, app.voice.transcribe.side_effect = record, transcribe
+        app.handsfree_loop(app.voice_stop)
+        events = [app.events.get_nowait() for _ in range(app.events.qsize())]
+        return [(kind, value[0] if kind == 'heard' else None) for kind, value in events
+                if kind in ['heard', 'awake', 'asleep', 'voice_error']], checked
+
+    def test_other_speech_is_dropped_after_the_opening(self):
+        events, checked = self.run_handsfree([(9, 'and then we went to the shop'), (4, 'open Notepad')])
+        self.assertEqual(events, [])
+        self.assertEqual(checked, [2.5, 2.5])
+
+    def test_wake_phrase_and_command_in_one_breath(self):
+        events, checked = self.run_handsfree([(4, 'Assistant, open Notepad')])
+        self.assertEqual(events, [('heard', 'open Notepad')])
+        self.assertEqual(checked, [2.5, 4])
+
+    def test_wake_phrase_then_pause_takes_only_the_next_words(self):
+        events, _ = self.run_handsfree([(1, 'Assistant.'), (1, 'copy'), (1, 'paste')])
+        self.assertEqual(events, [('awake', None), ('heard', 'copy')])
+
+    def test_goes_back_to_waiting_when_no_command_follows(self):
+        events, _ = self.run_handsfree([(1, 'Assistant.'), (None, ''), (1, 'open Notepad')])
+        self.assertEqual(events, [('awake', None), ('asleep', None)])
 
 
 if __name__ == '__main__':

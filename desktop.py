@@ -10,7 +10,11 @@ import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote_plus
+import computer
+import file_changes
 from online import ONLINE_ACTIONS, QUERY_ACTIONS, parse_online, run_online
+from screen import put_text
+from writer import writing_request
 
 SHORTCUTS = {
     'copy': ('ctrl', 'c'), 'paste': ('ctrl', 'v'), 'cut': ('ctrl', 'x'),
@@ -32,11 +36,20 @@ KEYS = {'enter': 'enter', 'escape': 'esc', 'tab': 'tab', 'backspace': 'backspace
         'play_pause': 'playpause', 'next_track': 'nexttrack', 'previous_track': 'prevtrack'}
 UI_ACTIONS = {'show_grid', 'hide_grid', 'grid', 'confirm_action', 'cancel_action',
               'save_reminder', 'stop_listening', 'show_assistant'}
+# These take a name, which is matched against what is on this computer (see computer.py).
+NAMED_ACTIONS = {'open_item', 'open_file', 'open_folder', 'find_item', 'switch_to', 'close_app'}
+COMPUTER_ACTIONS = NAMED_ACTIONS | {'settings_page', 'brightness_up', 'brightness_down', 'screenshot'}
+# These change files. The value is 'file, folder or any|name|new name or place'. They only ever come
+# from the user's own words, never from the AI, and are prepared and confirmed in file_changes.py.
+FILE_ACTIONS = {'rename_item', 'move_item', 'delete_item'}
+# 'compose or type|in Notepad|what is left to do|request'. Written and typed in writer.py.
+WRITING = {'write', 'type_draft'}
+CONTROL = 'control_screen'  # A whole task, carried out step by step in agent.py.
 GLOBAL_ACTIONS = {'volume_up', 'volume_down', 'mute', 'play_pause', 'next_track',
                   'previous_track', 'open_app', 'website', 'web_search',
-                  'lock', 'shutdown', 'restart', 'cancel_shutdown'} | ONLINE_ACTIONS
-CONFIRM_ACTIONS = {'close_window', 'close_tab', 'lock', 'shutdown', 'restart'}
-NAMES = set(SHORTCUTS) | set(KEYS) | UI_ACTIONS | GLOBAL_ACTIONS | {
+                  'lock', 'shutdown', 'restart', 'cancel_shutdown'} | ONLINE_ACTIONS | COMPUTER_ACTIONS
+CONFIRM_ACTIONS = {'close_app', 'close_window', 'close_tab', 'lock', 'shutdown', 'restart'}
+NAMES = set(SHORTCUTS) | set(KEYS) | UI_ACTIONS | GLOBAL_ACTIONS | FILE_ACTIONS | WRITING | {CONTROL} | {
     'type', 'click', 'double_click', 'right_click', 'scroll_up', 'scroll_down',
     'mouse_up', 'mouse_down', 'mouse_left', 'mouse_right'}
 APP_EXES = {'notepad': 'notepad.exe', 'calculator': 'calc.exe', 'explorer': 'explorer.exe',
@@ -62,11 +75,23 @@ ALIASES = {
     'show assistant': 'show_assistant', 'lock computer': 'lock',
     'shut down computer': 'shutdown', 'shutdown computer': 'shutdown',
     'restart computer': 'restart', 'cancel shutdown': 'cancel_shutdown',
+    'louder': 'volume_up', 'make it louder': 'volume_up', 'turn it up': 'volume_up',
+    'turn up volume': 'volume_up', 'turn volume up': 'volume_up', 'increase volume': 'volume_up',
+    'quieter': 'volume_down', 'make it quieter': 'volume_down', 'turn it down': 'volume_down',
+    'turn down volume': 'volume_down', 'turn volume down': 'volume_down', 'decrease volume': 'volume_down',
+    'lower volume': 'volume_down', 'brighter': 'brightness_up', 'make it brighter': 'brightness_up',
+    'increase brightness': 'brightness_up', 'turn up brightness': 'brightness_up', 'turn brightness up': 'brightness_up',
+    'dimmer': 'brightness_down', 'make it dimmer': 'brightness_down', 'decrease brightness': 'brightness_down',
+    'lower brightness': 'brightness_down', 'turn down brightness': 'brightness_down', 'turn brightness down': 'brightness_down',
+    'take screenshot': 'screenshot', 'take a screenshot': 'screenshot', 'mute sound': 'mute', 'unmute': 'mute',
 }
-APP_ALIASES = {'file explorer': 'explorer', 'visual studio code': 'vscode',
+APP_ALIASES = {'file explorer': 'explorer', 'vs code': 'vscode', 'visual studio code': 'vscode',
                'google chrome': 'chrome', 'microsoft edge': 'edge',
                'microsoft word': 'word', 'microsoft excel': 'excel',
                'power point': 'powerpoint', 'spotify app': 'spotify'}
+MISHEARD = {'crow': 'Chrome', 'crew': 'Chrome', 'crome': 'Chrome', 'krome': 'Chrome', 'chrom': 'Chrome',
+            'spatifia': 'Spotify', 'spotifi': 'Spotify', 'spotty fly': 'Spotify', 'what\'s app': 'WhatsApp',
+            'whats app': 'WhatsApp', 'note pad': 'Notepad', 'calculate her': 'Calculator', 'power point': 'PowerPoint'}
 WORDS = dict(zip('one two three four five six seven eight nine ten'.split(), range(1, 11)))
 
 
@@ -82,11 +107,26 @@ def validate(command):
     if len(command.value) > 500:
         raise ValueError('Use a shorter command or dictation segment.')
     if command.name == 'type':
-        if not command.value or any(ord(c) < 32 or ord(c) > 126 for c in command.value):
-            raise ValueError('This version types printable English text only; say Enter separately.')
+        if not command.value or not command.value.isprintable():
+            raise ValueError('Say the words to type on one line, and say “press enter” separately.')
     elif command.name == 'open_app':
         if not re.fullmatch(r'[a-z][a-z0-9 _-]{0,39}', command.value):
             raise ValueError('Use a configured application name.')
+    elif command.name in NAMED_ACTIONS:
+        if not re.search(r'[^\W_]', command.value) or len(command.value) > 120 or any(ord(c) < 32 for c in command.value):
+            raise ValueError('Say the name of an app, file or folder.')
+    elif command.name == 'write':
+        if not re.fullmatch(r'(?:compose|type)\|(?:notepad|)\|[a-z]*\|[^\x00-\x1f]{2,}', command.value):
+            raise ValueError('Say what to write, such as “write an essay on AI”.')
+    elif command.name == CONTROL:
+        if len(command.value.split()) < 2:
+            raise ValueError('Say what to do, such as “take control and search Google for whales”.')
+    elif command.name in FILE_ACTIONS:
+        if not re.fullmatch(r'(?:any|file|folder)\|[^|\x00-\x1f]{1,120}\|[^|\x00-\x1f]{0,120}', command.value):
+            raise ValueError('Name one file or folder to change.')
+    elif command.name == 'settings_page':
+        if not re.fullmatch(r'[A-Za-z -]{0,40}', command.value):
+            raise ValueError('Say a settings page, such as Bluetooth settings.')
     elif command.name == 'website' or command.name in QUERY_ACTIONS:
         if not command.value.strip() or any(ord(c) < 32 for c in command.value):
             raise ValueError('Specify a website or search phrase.')
@@ -104,10 +144,125 @@ def validate(command):
     return command
 
 
+# Polite words around a command carry no meaning, so they are removed before a second look.
+LEAD = re.compile(r"^(?:(?:please|kindly|just|now|can you|could you|would you|will you|i want you to|i'd like you to|go ahead and|help me)\b[\s,]*)+", re.I)
+TAIL = re.compile(r'(?:[\s,]+(?:please|for me|right now|now|thanks|thank you))+$', re.I)
+SMALL = re.compile(r'\b(?:the|my|this|a bit|a little)\s+', re.I)
+
+
+def squash(text):
+    return re.sub(r'[^a-z]', '', text.lower())
+
+
+# Speech recognition sometimes splits words oddly ("OpenNote Pad"), so compare letters only.
+# Approving a risky action is left out: that always needs the exact phrase.
+SQUASHED = {squash(phrase): Command(name) for phrase, name in ALIASES.items() if name != 'confirm_action'}
+SQUASHED |= {squash('open ' + said): Command('open_app', app) for said, app in
+             [(a, a) for a in [*APP_EXES, 'chrome'] if a != 'spotify'] + list(APP_ALIASES.items())}
+
+
 def fast_command(text):
+    """Understand a command without the AI: first exactly as said, then without polite words."""
+    found = exact_command(text)
+    if found:
+        return found
+    plain = LEAD.sub('', text.strip())
+    found = exact_command(plain)
+    if not found:
+        plain = TAIL.sub('', plain.rstrip('.!? '))
+        plain = re.sub(r'^(?:open up|launch|start|run)\s+', 'open ', plain, flags=re.I)
+        found = exact_command(plain) or exact_command(SMALL.sub('', plain)) or SQUASHED.get(squash(SMALL.sub('', plain))) or named_command(plain)
+    return None if found and found.name == 'confirm_action' else found
+
+
+# "Open Chrome and search for cats" is two requests; those are left to the AI.
+TWO_REQUESTS = re.compile(r'\band (?:then |search|play|type|open|close|find|delete|remove|move|rename)', re.I)
+SITE = re.compile(r'(?:[a-z0-9-]+\.)+(?:com|org|net|in|edu|gov|io|co|uk|ai|dev|app)', re.I)
+
+
+def file_command(text):
+    """Commands that change a file: "rename draft to final report", "move notes to School", "delete old report"."""
+    item = r'(?:the |my |a )?(?:(file|folder) )?(?:called |named )?(.+?)'
+    for pattern, name in [(r'(?:rename|change the name of) ' + item + r' (?:to|as) (.+)', 'rename_item'),
+                          (r'(?:move|send) ' + item + r' (?:to|into) (?:the )?(?:recycle bin|trash|bin)()', 'delete_item'),
+                          (r'move ' + item + r' (?:to|into) (?:the |my )?(?:folder )?(.+)', 'move_item'),
+                          (r'(?:delete|remove|trash) ' + item + r'()', 'delete_item')]:
+        match = re.fullmatch(pattern, text, re.I)
+        if not match:
+            continue
+        kind, asked, extra = (match[1] or 'any').lower(), match[2].strip(), match[3].strip()
+        ending = re.fullmatch(r'(.+) (file|folder)', asked, re.I)
+        if ending and kind == 'any':
+            asked, kind = ending[1], ending[2].lower()
+        # "Move the mouse" and "delete my reminder" are about something else.
+        if re.search(r'\b(?:mouse|cursor|pointer|window|tab|reminders?|tasks?)\b', asked, re.I) and kind == 'any':
+            return None
+        if TWO_REQUESTS.search(asked + ' ' + extra):
+            return None
+        return validate(Command(name, f'{kind}|{asked}|{extra}'))
+    return None
+
+
+def named_command(text):
+    """Commands that name something on this computer: "open Biology notes", "switch to Word"."""
+    text = text.strip().rstrip('.!?').strip()
+    change = file_command(text)
+    if change or re.match(r'(?:rename|move|delete|remove|trash)\b', text, re.I):
+        return change
+    match = re.fullmatch(r'(?:open |go to )?(?:windows )?(?:the )?(?:(.+?) )?settings', text, re.I)
+    if match and not re.search(r'\b(?:and|in|for|close|quit|exit|switch|bring|find|where|locate)\b', match[1] or '', re.I):
+        return validate(Command('settings_page', (match[1] or '').replace('-', ' ')))
+    for pattern, name in [(r'open (?:the |my |a )?file (?:called |named )?(.+)', 'open_file'),
+                          (r'open (?:the |my |a )?(.+?) file', 'open_file'),
+                          (r'open (?:the |my |a )?folder (?:called |named )?(.+)', 'open_folder'),
+                          (r'open (?:the |my |a )?(.+?) folder', 'open_folder'),
+                          (r'(?:find|locate|where is|where\'s) (?:the |my |a )?(?:file |folder )?(?:called |named )?(.+)', 'find_item'),
+                          (r'(?:switch to|go to|bring up) (?:the |my )?(.+)', 'switch_to'),
+                          (r'(?:close down|close|quit|exit|shut down|shut) (?:the |my )?(.+)', 'close_app'),
+                          (r'open (?:the |my |a )?(.+)', 'open_item')]:
+        match = re.fullmatch(pattern, text, re.I)
+        if match:
+            value = match[1].strip()
+            if SITE.fullmatch(value) and name in ['open_item', 'switch_to']:
+                return validate(Command('website', value))
+            if name == 'close_app':
+                value = re.sub(r'\band (?:then )?(?:close|quit|exit|shut) ', 'and ', value, flags=re.I)
+                # "Shut down the laptop" is about the computer, not an app.
+                if re.fullmatch(r'down|(?:down )?(?:computer|laptop|pc|system|machine)', value, re.I):
+                    return None
+            if TWO_REQUESTS.search(value):
+                return None
+            # Whisper sometimes mishears app names ("switch to Crow"). A hint to Whisper fixes that but also
+            # changes the capitals in everything it writes, dictation included, so names are corrected here.
+            value = MISHEARD.get(value.lower(), value)
+            if name == 'open_item':
+                value = re.sub(r'\s+(?:app|application|program)$', '', value, flags=re.I)  # "open the calculator app"
+            if name in ['switch_to', 'close_app']:
+                value = re.sub(r'(?<!this)(?<!that)(?<!last)(?<!current)\s+(?:app|window)$', '', value, flags=re.I)
+            return validate(Command(name, value))
+    return None
+
+
+TAKE_CONTROL = re.compile(
+    r'(?:(?:please|can you|could you)\s+)?(?:(?:take (?:over|control)|control|use)(?: of)?(?: (?:the|my|this))?(?: (?:screen|computer|laptop|pc|mouse))?'
+    r'(?:,| and| to)+ |do this(?: task)?(?: for me)?[:,] ?|on (?:the|my) screen,? )', re.I)
+
+
+def exact_command(text):
     """Exact control phrases bypass Ollama; literal dictation is never rewritten by it."""
     raw = text.strip()
+    task = TAKE_CONTROL.match(raw)
+    if task:
+        return validate(Command(CONTROL, raw[task.end():].strip()))
     lower = raw.lower().rstrip('.!?').strip()
+    if lower in {'type it', 'type it here', 'write it here', 'type the rest', 'carry on typing', 'continue typing'}:
+        return Command('type_draft')
+    writing = writing_request(raw)
+    if writing and (writing[0] == 'compose' or writing[2]):
+        mode, words, in_notepad, unfinished = writing
+        return validate(Command('write', '|'.join([mode, 'notepad' if in_notepad else '', unfinished, words])))
+    if writing:
+        return validate(Command('type', writing[1]))
     if lower.startswith('type '):
         return validate(Command('type', raw[5:].strip()))
     online = parse_online(raw)
@@ -116,7 +271,7 @@ def fast_command(text):
     if lower in ALIASES:
         return Command(ALIASES[lower])
     simple = lower.replace(' ', '_')
-    if simple in NAMES - ({'type', 'open_app', 'website', 'grid'} | QUERY_ACTIONS):
+    if simple in NAMES - ({'type', 'open_app', 'website', 'grid'} | NAMED_ACTIONS | FILE_ACTIONS | WRITING | {CONTROL} | QUERY_ACTIONS):
         return Command(simple)
     if lower.startswith('press '):
         key = lower[6:].replace(' ', '_')
@@ -139,8 +294,22 @@ def fast_command(text):
 
 def wake_command(text, wake='assistant'):
     # Require the wake phrase at the start, not somewhere in TV audio or dictation.
-    match = re.match(r'^\s*' + re.escape(wake) + r'\b[\s,.:;!?-]*(.*)$', text, re.I)
+    match = re.match(r'^\s*(?:(?:hey|hi|hello|ok|okay)[\s,]+)?' + re.escape(wake) + r'\b[\s,.:;!?-]*(.*)$', text, re.I)
     return match[1].strip() if match else None
+
+
+def hear(text, wake='assistant', awake=False):
+    """Decide what to do with one hands-free utterance: ('run' | 'awake' | 'ignored', words).
+
+    People often say the wake phrase, pause, then give the command. The pause ends the first
+    recording, so the wake phrase alone means: take the next utterance as the command.
+    """
+    command = wake_command(text, wake)
+    if command:
+        return 'run', command
+    if command == '':
+        return 'awake', text
+    return ('run', text) if awake and text else ('ignored', text)
 
 
 def grid_cell(bounds, number):
@@ -153,6 +322,7 @@ def grid_cell(bounds, number):
 class Desktop:
     def __init__(self, config):
         self.config = config
+        self.opened = []  # What Voice Desk opened: (name, windows that were already there).
 
     def foreground(self):
         if sys.platform != 'win32':
@@ -217,11 +387,58 @@ class Desktop:
                         break
         else:
             path = None
-        if not path or not Path(path).is_file() or Path(path).suffix.lower() != '.exe':
-            raise ValueError(f'App {name} not found. Add its full .exe path under applications in config.json.')
-        subprocess.Popen([str(path)])
+        if path and Path(path).is_file() and Path(path).suffix.lower() == '.exe':
+            subprocess.Popen([str(path)])
+            return f'Opening {name}.'
+        # Not one of the built-in names: look through everything installed.
+        score, title, app_id = computer.APPS.match(name)
+        if not score:
+            raise ValueError(f'I couldn’t find an app called “{name}”.')
+        computer.start_app(app_id)
+        return f'Opening {title}.'
+
+    def known_folder(self, title):
+        from core import folder_path
+        return folder_path(title, self.config)
+
+    def prepare_change(self, command, cancel_event=None, target=0):
+        """Find the file or windows meant and describe what would happen, without doing it."""
+        if sys.platform != 'win32':
+            raise ValueError('This needs Windows.')
+        if command.name == 'close_app':
+            return computer.prepare_close(validate(command).value, self.opened, target)
+        return file_changes.prepare(validate(command), self.known_folder, cancel_event)
+
+    def use_computer(self, name, value, cancel_event=None):
+        if name in ['open_item', 'open_file', 'open_folder']:
+            kind = {'open_item': 'any', 'open_file': 'file', 'open_folder': 'folder'}[name]
+            own = {app.lower(): app for app in self.config.get('applications', {})}
+            if kind == 'any' and value.lower() in own:
+                return self.open_app(own[value.lower()])
+            return computer.open_anything(value, kind, self.known_folder, cancel_event)
+        if name == 'find_item':
+            return computer.find_anything(value, cancel_event)
+        if name == 'switch_to':
+            return computer.switch_to(value)
+        if name == 'settings_page':
+            return computer.open_settings(value)
+        if name == 'screenshot':
+            import pyautogui as pg
+            pg.hotkey('win', 'printscreen')
+            return 'Screenshot saved in Pictures, in the Screenshots folder.'
+        return computer.change_brightness(10 if name == 'brightness_up' else -10)
 
     def execute(self, command, target=0, confirmed=False, cancel_event=None):
+        if isinstance(command, file_changes.FileChange) or command.name in FILE_ACTIONS:
+            if not confirmed or not isinstance(command, file_changes.FileChange):
+                raise ValueError('This change needs to be shown to you and confirmed first.')
+            computer.cancelled(cancel_event)
+            return file_changes.apply(command, self.known_folder)
+        if isinstance(command, computer.CloseApps):
+            if not confirmed:
+                raise ValueError('This action needs a pending confirmation.')
+            computer.cancelled(cancel_event)
+            return computer.close_windows(command)
         validate(command)
         if cancel_event and cancel_event.is_set():
             raise ValueError('Command cancelled.')
@@ -230,14 +447,21 @@ class Desktop:
             raise ValueError('This command belongs to the assistant interface.')
         if name in CONFIRM_ACTIONS and not confirmed:
             raise ValueError('This action needs a pending confirmation.')
+        if name == 'close_app':
+            raise ValueError('The windows to close need to be shown to you first.')
         if name in ONLINE_ACTIONS:
             return run_online(name, value, self.config, cancel_event)
         if sys.platform != 'win32':
             raise ValueError('Desktop controls in this version require Windows.')
         if name not in GLOBAL_ACTIONS:
             self.focus(target)
-        if name == 'open_app':
-            self.open_app(value)
+        if name in ['open_app', 'open_item', 'open_file', 'open_folder']:
+            before = {window[0] for window in computer.open_windows()}
+            result = self.open_app(value) if name == 'open_app' else self.use_computer(name, value, cancel_event)
+            self.opened = [*self.opened[-19:], (value, before)]
+            return result
+        elif name in COMPUTER_ACTIONS:
+            return self.use_computer(name, value, cancel_event)
         elif name == 'website':
             if not self.config.get('allow_web', False):
                 raise ValueError('Web browsing is disabled. Enable allow_web in config.json to use it online.')
@@ -262,13 +486,9 @@ class Desktop:
             elif name in KEYS:
                 pg.press(KEYS[name])
             elif name == 'type':
-                # Chunk typing so corner fail-safe is checked throughout a long sentence.
-                for offset in range(0, len(value), 20):
-                    if cancel_event and cancel_event.is_set():
-                        raise ValueError('Dictation cancelled.')
-                    if self.foreground() != target:
-                        raise ValueError('Window changed during dictation; stopped typing.')
-                    pg.write(value[offset:offset+20], interval=0.02)
+                pg.failSafeCheck()
+                if not put_text(value, lambda: self.foreground() == target and not (cancel_event and cancel_event.is_set())):
+                    raise ValueError('Typing stopped because the window changed or you cancelled.')
             elif name in ['click', 'double_click', 'right_click']:
                 pg.click(clicks=2 if name == 'double_click' else 1,
                          button='right' if name == 'right_click' else 'left', interval=0.12)

@@ -2,6 +2,7 @@
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -10,6 +11,8 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+
+WAKE_SAMPLES = int(2.5 * 16000)  # How much of an utterance is checked for the wake phrase.
 
 
 def speak_process(text):
@@ -30,10 +33,49 @@ os.environ['HF_HUB_OFFLINE'] = '1'
 os.environ['HF_HUB_DISABLE_TELEMETRY'] = '1'
 import tkinter as tk
 from tkinter import ttk, messagebox
-from core import TaskStore, parse_command, resolve_due, run_action, ollama_api
-from desktop import Desktop, Command, fast_command, wake_command, grid_cell, CONFIRM_ACTIONS, UI_ACTIONS
+from core import TaskStore, parse_command, quick_reminder, rephrase, resolve_due, run_action, ollama_api
+from desktop import Desktop, Command, fast_command, hear, wake_command, grid_cell, CONFIRM_ACTIONS, CONTROL, FILE_ACTIONS, NAMED_ACTIONS, TWO_REQUESTS, WRITING
 from voice import Voice
+import claude_online
+import computer
+import screen as screens
+import writer
 from online import ONLINE_ACTIONS
+
+
+STOP_WORDS = {'stop', 'stop it', 'stop now', 'stop control', 'stop controlling', 'cancel', 'cancel action', 'stop listening'}
+
+
+
+def understood(said, text):
+    """A command in the AI's rewording of `text`, unless it must come from the owner's own words,
+    or names something they never said (a small model sometimes copies a name from its examples)."""
+    if not said or re.search(r'[<>]', said) or said.lower().strip(' .') in {'empty', 'none', 'nothing'}:
+        return None
+    try:
+        command = fast_command(said)
+    except ValueError:
+        return None
+    if not command or command.name in FILE_ACTIONS | {'type', 'type_draft', CONTROL, 'confirm_action', 'cancel_action', 'save_reminder', 'stop_listening'}:
+        return None
+    heard = {word.rstrip('s') for word in re.findall(r'[a-z0-9]+', text.lower())}
+    named = command.value.split('|')[-1] if command.name == 'write' else command.value
+    if any(word.rstrip('s') not in heard for word in re.findall(r'[a-z0-9]+', named.lower()) if word not in SMALL_WORDS):
+        return None
+    return command
+
+
+SMALL_WORDS = {'a', 'an', 'the', 'my', 'to', 'of', 'on', 'in', 'for', 'about', 'and', 'with', 'me', 'some', 'short'}
+
+class StepQuestion:
+    """A step on screen that waits for a yes. The task's own thread waits here for the answer."""
+    def __init__(self, question, detail):
+        self.question, self.detail = question, detail
+        self.answer, self.answered = False, threading.Event()
+
+    def reply(self, yes):
+        self.answer = yes
+        self.answered.set()
 
 
 class Assistant:
@@ -48,6 +90,7 @@ class Assistant:
         self.voice_stop = threading.Event()
         self.voice_stop.set()
         self.voice_thread = None
+        self.awake = False  # Hands-free only: the wake phrase was heard, so the next words are a command.
         self.cycle_done = threading.Event()
         self.cycle_done.set()
         self.speaking = threading.Event()
@@ -55,6 +98,8 @@ class Assistant:
         self.desktop = Desktop(self.config)
         self.last_target = 0
         self.pending_action = None
+        self.draft = ''  # Written text that still has to be typed.
+        self.agent = None  # The task being carried out on screen, if any.
         self.action_cancel = threading.Event()
         self.grid_window = None
         self.grid_bounds = None
@@ -68,6 +113,16 @@ class Assistant:
         self.root.after(200, self.poll)
         self.root.protocol('WM_DELETE_WINDOW', self.close)
         self.load_models()
+        if computer.available():
+            # Read the list of installed apps early, so the first "open …" is quick.
+            threading.Thread(target=self.load_apps, daemon=True).start()
+
+    @staticmethod
+    def load_apps():
+        try:
+            computer.APPS.load()
+        except Exception:
+            pass  # Tried again, with a message, when an app is asked for.
 
     def load_models(self):
         def work():
@@ -146,12 +201,110 @@ class Assistant:
             command = fast_command(text)
             if command:
                 self.events.put(('control', (command, target)))
+            elif TWO_REQUESTS.search(text) and self.can_control():
+                self.events.put(('offer_control', (text, target)))
             else:
-                self.events.put(('status', 'Understanding your command with local Ollama…'))
-                intent = parse_command(text, self.config['ollama_model'])
+                intent = quick_reminder(text)
+                if not intent:
+                    self.events.put(('status', 'Understanding your command with local Ollama…'))
+                    said = rephrase(text, self.config['ollama_model'])
+                    command = understood(said, text)
+                    if command:
+                        self.events.put(('status', f'Understood as “{said}”.'))
+                        self.events.put(('control', (command, target)))
+                        return
+                    intent = quick_reminder(said) or parse_command(text, self.config['ollama_model'])
+                if intent['action'] == 'help' and len(text.split()) > 2 and self.can_control():
+                    self.events.put(('offer_control', (text, target)))
+                    return
                 self.events.put(('intent', (intent, target)))
         except Exception as exc:
             self.events.put(('error', f'{type(exc).__name__}: {exc}'))
+
+    def can_control(self):
+        return bool(self.config.get('allow_screen_control', True)) and claude_online.ready()
+
+    def offer_control(self, task, target):
+        """No single command fits. Ask before taking over the mouse and keyboard."""
+        if not self.action_cancel.is_set():
+            self.pending_action = (Command(CONTROL, task), target, time.monotonic() + 45)
+            self.preview.set(f'Take control to do this? {task}')
+            self.say('Shall I take control of the screen to do that? Say Assistant, confirm action.')
+        self.finish()
+
+    def start_control(self, task, target):
+        """Carry out a task on screen. The window steps aside, and a banner shows how to stop."""
+        if not self.config.get('allow_screen_control', True):
+            raise ValueError('Controlling the screen is turned off in Settings.')
+        if not claude_online.ready():
+            raise ValueError('To control the screen, first add your Claude key in Settings.')
+        from agent import Agent
+        claude = claude_online.Claude(self.config.get('control_model') or claude_online.MODEL)
+        self.agent = agent = Agent(task, self.desktop, claude, lambda step: self.events.put(('agent_step', step)), self.ask_step)
+        self.set_busy(True)
+        self.status.set('Starting…')
+        self.dashboard.show_control(True)
+        self.report('On screen: ' + task)
+        if target and not self.desktop.is_ours(target):
+            computer.bring_forward(target)
+        self.cycle_done.set()  # Keep listening meanwhile, for “stop” and “confirm action”.
+
+        def run():
+            try:
+                result = agent.run()
+            except Exception as exc:
+                result = f'I had to stop: {exc}'
+            cost = f' (about ${claude.spent:.2f})' if claude.spent >= 0.005 else ''
+            self.events.put(('agent_done', (agent, result, cost)))
+        threading.Thread(target=run, daemon=True).start()
+
+    def ask_step(self, question, detail):
+        """Called from the task's thread. Waits for the owner; no answer means no."""
+        asked = StepQuestion(question, detail)
+        self.events.put(('agent_ask', asked))
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline and not self.agent.stop.is_set() and not asked.answered.wait(0.1):
+            pass
+        return asked.answer
+
+    def stop_control(self, why='Stopped.'):
+        if self.agent:
+            self.agent.halt(why)
+
+    def start_writing(self, command, target):
+        """Write what was asked for with the AI on this laptop, then type it where the cursor was."""
+        if command.name == 'type_draft':
+            if not self.draft:
+                raise ValueError('There’s nothing waiting to be typed. Say “write an essay on …” first.')
+            mode, where, unfinished, words = 'type', '', '', self.draft
+        else:
+            mode, where, unfinished, words = command.value.split('|', 3)
+        stop = self.action_cancel
+        self.set_busy(True)
+        self.status.set('Writing it. A long text can take half a minute…' if mode == 'compose' else 'Typing…')
+
+        def run():
+            try:
+                screens.start_thread()
+                text = words if mode == 'type' else writer.compose(words, self.config.get('ollama_model', ''), ollama_api)
+                if stop.is_set():
+                    raise ValueError('Cancelled. Nothing was typed.')
+                self.draft = text  # Kept until all of it is on the page.
+                self.events.put(('status', 'Typing it. Press Esc to stop.'))
+                self.draft = left = writer.place(self.desktop, text, target, bool(where), stop).strip()
+                if left == text.strip():
+                    result = f'It’s ready, but you switched windows. Click where you want it, then say “{self.wake_word()}, type it”.'
+                elif left:
+                    result = f'I stopped typing. Say “{self.wake_word()}, type the rest” to carry on.'
+                else:
+                    result = f'Done. I haven’t {unfinished} it.' if unfinished else 'Done. Read it through, because the AI can get facts wrong.' if mode == 'compose' else 'Done.'
+                self.events.put(('result', result))
+            except Exception as exc:
+                self.events.put(('error', str(exc) + (f' The text is ready. Click where you want it, then say “{self.wake_word()}, type it”.' if self.draft else '')))
+        threading.Thread(target=run, daemon=True).start()
+
+    def wake_word(self):
+        return self.config.get('wake_phrase', 'assistant').capitalize()
 
     def handle_intent(self, intent, target):
         if self.action_cancel.is_set():
@@ -163,7 +316,7 @@ class Assistant:
         elif intent['action'] == 'list_tasks':
             self.events.put(('list', None))
         elif intent['action'] == 'help':
-            self.events.put(('result', intent['message'] or 'Try one reminder with a clear time, or open a folder.'))
+            self.events.put(('result', 'I can’t do that one. The Commands page shows what you can say. For a reminder, include a clear time, such as 5 pm.'))
         elif intent['action'] == 'desktop':
             self.handle_control(Command(intent['query'], intent['title']), target)
         else:
@@ -227,13 +380,14 @@ class Assistant:
             self.report('Wait for the current command to finish before starting hands-free mode.')
             return
         self.voice_stop = threading.Event()
-        self.handsfree.configure(text='Hands-free ON')
+        self.handsfree.configure(text='Stop listening')
         self.record.configure(state='disabled')
         self.send.configure(state='disabled')
         self.voice_thread = threading.Thread(target=self.handsfree_loop, args=(self.voice_stop,), daemon=True)
         self.voice_thread.start()
 
     def stop_handsfree(self):
+        self.stop_control('Stopped, because you stopped listening.')
         self.voice_stop.set()
         self.action_cancel.set()
         self.cycle_done.set()
@@ -247,19 +401,38 @@ class Assistant:
         try:
             self.events.put(('status', 'Loading cached speech model for hands-free control…'))
             self.voice.load()
+            wake = self.config.get('wake_phrase', 'assistant')
             while not stop_event.is_set() and not self.stop.is_set():
-                if self.busy or self.speaking.is_set() or not self.speech.empty():
+                if self.busy and not self.agent or self.speaking.is_set() or not self.speech.empty():
                     stop_event.wait(0.1)
                     continue
                 target = self.target()
-                audio = self.voice.record(stop_event, lambda s: self.events.put(('status',
-                    'Hands-free: say Assistant, followed by one command.')))
+                audio = self.voice.record(stop_event)
                 if stop_event.is_set():
                     break
-                self.events.put(('status', 'Checking speech locally…'))
-                text = self.voice.transcribe(audio)
-                command_text = wake_command(text, self.config.get('wake_phrase', 'assistant'))
-                if not command_text or stop_event.is_set():
+                was_awake = self.awake
+                if audio is None:
+                    self.awake = False
+                    if was_awake:
+                        self.events.put(('asleep', None))
+                    continue
+                # While waiting, only the opening is turned into words, to look for the wake phrase.
+                # Other people's speech is dropped there and never transcribed in full.
+                opening = audio if was_awake else audio[:WAKE_SAMPLES]
+                kind, command_text = hear(self.voice.transcribe(opening), wake, was_awake)
+                if kind != 'ignored' and len(audio) > len(opening) and not stop_event.is_set():
+                    kind, command_text = hear(self.voice.transcribe(audio), wake, was_awake)
+                if stop_event.is_set():
+                    break
+                self.awake = kind == 'awake'
+                if kind == 'awake':
+                    self.events.put(('awake', None))
+                elif kind == 'ignored' and was_awake:
+                    self.events.put(('asleep', None))
+                if kind != 'run':
+                    continue
+                if self.agent:
+                    self.events.put(('agent_voice', command_text))
                     continue
                 self.cycle_done.clear()
                 self.events.put(('heard', (command_text, target, stop_event)))
@@ -268,12 +441,19 @@ class Assistant:
         except Exception as exc:
             self.events.put(('voice_error', str(exc)))
         finally:
+            self.awake = False
             self.events.put(('voice_stopped', stop_event))
 
     def handle_control(self, command, target):
         name = command.name
         if self.action_cancel.is_set() and name not in {'stop_listening', 'cancel_action'}:
             self.finish()
+            return
+        if name == CONTROL:
+            self.start_control(command.value, target)
+            return
+        if name in WRITING:
+            self.start_writing(command, target)
             return
         if name == 'save_reminder':
             if self.pending:
@@ -282,6 +462,12 @@ class Assistant:
                 self.say('There is no pending reminder to save.')
             self.finish()
             return
+        waiting = self.pending_action and self.pending_action[0]
+        if isinstance(waiting, StepQuestion) and name in {'confirm_action', 'cancel_action'}:
+            self.pending_action = None
+            self.dashboard.show_control(True)
+            waiting.reply(name == 'confirm_action')
+            return  # The task goes on, or ends itself.
         if name == 'cancel_action':
             self.pending_action = None
             self.pending = None
@@ -297,7 +483,10 @@ class Assistant:
                 self.say('No valid pending action.')
                 self.finish()
                 return
-            self.execute_control(pending[0], pending[1], confirmed=True)
+            if getattr(pending[0], 'name', '') == CONTROL:
+                self.start_control(pending[0].value, pending[1])
+            else:
+                self.execute_control(pending[0], pending[1], confirmed=True)
             return
         if name == 'stop_listening':
             self.stop_handsfree()
@@ -331,11 +520,13 @@ class Assistant:
         if name in ['click', 'double_click', 'right_click'] and self.grid_window:
             target = self.grid_target
         self.hide_grid()
-        if name in CONFIRM_ACTIONS:
+        if name in FILE_ACTIONS or name == 'close_app':
+            self.prepare_change(command, target)
+        elif name in CONFIRM_ACTIONS:
             self.pending_action = (command, target, time.monotonic() + 45)
             suffix = f' in {self.desktop.title(target)}' if name in ['close_tab', 'close_window'] else ''
             warning = ' Save your work first; this starts immediately after confirmation.' if name in ['shutdown', 'restart'] else ''
-            message = f'Request: {name.replace("_", " ")}{suffix}.{warning} Say Assistant, confirm action, or Assistant, cancel action.'
+            message = f'Request: {name.replace("_", " ")}{" " + command.value if command.value else ""}{suffix}.{warning} Say Assistant, confirm action, or Assistant, cancel action.'
             self.preview.set(message)
             self.report(message)
             self.say(message)
@@ -343,8 +534,29 @@ class Assistant:
         else:
             self.execute_control(command, target)
 
+    def prepare_change(self, command, target):
+        """Find the exact file or windows first, so the question names what will really happen."""
+        self.set_busy(True)
+        self.status.set('Looking for ' + command.value.split('|')[1] + '…' if '|' in command.value else 'One moment…')
+        cancel = self.action_cancel
+        def run():
+            try:
+                self.events.put(('prepared', (self.desktop.prepare_change(command, cancel, target), target, cancel)))
+            except Exception as exc:
+                self.events.put(('error', str(exc)))
+        threading.Thread(target=run, daemon=True).start()
+
+    def ask_change(self, change, target, cancel):
+        if not cancel.is_set():
+            self.pending_action = (change, target, time.monotonic() + 45)
+            self.preview.set(change.question)
+            self.report(change.question + ' ' + change.detail.replace('\n', '. '))
+            self.say(change.question + ' Say Assistant, confirm action, or Assistant, cancel action.')
+        self.finish()
+
     def execute_control(self, command, target, confirmed=False):
         self.set_busy(True)
+        self.status.set('Looking for ' + command.value + '…' if command.name in NAMED_ACTIONS else 'One moment…')
         def run():
             try:
                 result = self.desktop.execute(command, target, confirmed, self.action_cancel)
@@ -407,7 +619,9 @@ class Assistant:
             self.dashboard.update_tasks(tasks)
         for task in tasks:
             self.table.insert('', 'end', iid=str(task['id']), values=(task['title'],
-                datetime.fromtimestamp(task['due']).strftime('%d %b %Y %I:%M %p'), task['state']))
+                datetime.fromtimestamp(task['due']).strftime('%a %d %b, %I:%M %p'),
+                {'pending': 'Scheduled', 'notified': 'Done', 'cancelled': 'Cancelled'}[task['state']]),
+                tags=() if task['state'] == 'pending' else ('done',))
 
     def cancel(self):
         for selected in self.table.selection():
@@ -419,14 +633,14 @@ class Assistant:
             self.dashboard.handle_event(kind, value)
             return
         if kind == 'models':
-            self.dashboard.ollama_status.set(f'Connected · {len(value)} local models found')
+            self.dashboard.show_ollama(bool(value), 'Ollama is running' if value else 'Ollama has no models yet')
             self.models.configure(values=value)
             if not value:
                 self.report('No local models found. Download a local model with Ollama first.')
             elif self.model_name.get() not in value:
                 self.report('Select one of your installed models in the dropdown.')
         elif kind == 'model_error':
-            self.dashboard.ollama_status.set('Not connected · start Ollama and refresh')
+            self.dashboard.show_ollama(False, 'Ollama isn’t running')
             self.report(value)
             self.status.set(value)
         elif kind == 'status':
@@ -442,6 +656,37 @@ class Assistant:
             self.input.delete(0, 'end')
             self.input.insert(0, text)
             self.process_text(text, target)
+        elif kind in ['awake', 'asleep']:
+            self.dashboard.show_wake(kind == 'awake')
+        elif kind == 'offer_control':
+            self.offer_control(*value)
+        elif kind == 'agent_step':
+            self.status.set(value)
+            self.report(value)
+            self.dashboard.show_step(value)
+        elif kind == 'agent_ask':
+            self.pending_action = (value, 0, time.monotonic() + 45)
+            self.dashboard.show_control(False)
+            self.report(value.question + ' ' + value.detail)
+            self.say(value.question + ' Say Assistant, confirm action, or Assistant, cancel action.')
+        elif kind == 'agent_voice':
+            words = value.lower().strip(' .!?,')
+            if words in STOP_WORDS:
+                self.stop_control('Stopped, because you asked me to.')
+            elif words in {'confirm action', 'confirm'} and self.pending_action:
+                self.handle_control(Command('confirm_action'), 0)
+        elif kind == 'agent_done':
+            agent, result, cost = value
+            if agent is self.agent:
+                self.agent = None
+                self.pending_action = None
+                self.dashboard.show_control(False)
+                self.preview.set(result)
+                self.report(result + cost)
+                self.say(result)
+                self.finish()
+        elif kind == 'prepared':
+            self.ask_change(*value)
         elif kind == 'control':
             self.handle_control(*value)
         elif kind == 'intent':
@@ -517,6 +762,7 @@ class Assistant:
         if messagebox.askokcancel('Close assistant?',
                 'Spoken reminders stop while the app is closed. Overdue reminders appear when you reopen it.'):
             self.stop.set()
+            self.stop_control()
             self.voice_stop.set()
             self.action_cancel.set()
             self.cycle_done.set()
@@ -526,6 +772,8 @@ class Assistant:
 
 
 if __name__ == '__main__':
+    from theme import sharpen
+    sharpen()
     root = tk.Tk()
     Assistant(root)
     root.mainloop()

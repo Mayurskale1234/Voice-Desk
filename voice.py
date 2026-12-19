@@ -12,6 +12,7 @@ class Voice:
         self.audio_lock = audio_lock
         self.model_lock = threading.Lock()
         self.model = None
+        self.level = 0.0  # Loudness right now, for the meter. Zero when not recording.
 
     def load(self):
         with self.model_lock:
@@ -32,6 +33,12 @@ class Voice:
                                + errors[-1])
 
     def record(self, stop_event, status=None):
+        try:
+            return self._record(stop_event, status)
+        finally:
+            self.level = 0.0
+
+    def _record(self, stop_event, status):
         import numpy as np
         import sounddevice as sd
         device = self.config.get('microphone_device')
@@ -56,7 +63,8 @@ class Voice:
                     if overflow:
                         raise RuntimeError('Microphone overflow. Close heavy apps and try again.')
                     block = block[:, 0].copy()
-                    active = float(np.sqrt(np.mean(block * block))) >= threshold
+                    self.level = float(np.sqrt(np.mean(block * block)))
+                    active = self.level >= threshold
                     if not voiced:
                         lead.append(block)
                         lead = lead[-10:]
@@ -86,5 +94,5 @@ class Voice:
         self.load()
         with self.model_lock:
             segments, _ = self.model.transcribe(audio, language='en', vad_filter=True,
-                beam_size=1, condition_on_previous_text=False)
+                beam_size=5, condition_on_previous_text=False)
             return ' '.join(s.text.strip() for s in segments).strip()

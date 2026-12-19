@@ -43,11 +43,40 @@ def validate_intent(data):
     if data['action'] in ['play_youtube', 'play_local'] and not data['query'].strip():
         raise ValueError('Please include a song name.')
     if data['action'] == 'desktop':
-        from desktop import Command, validate
-        if data['query'] in {'type', 'confirm_action', 'cancel_action', 'save_reminder'}:
+        from desktop import Command, CONTROL, FILE_ACTIONS, WRITING, validate
+        if data['query'] in {'type', 'confirm_action', 'cancel_action', 'save_reminder', CONTROL} | FILE_ACTIONS | WRITING:
             raise ValueError('Use the exact voice phrase for typing or confirmation.')
         validate(Command(data['query'], data['title']))
     return data
+
+
+NUMBERS = {word: n for n, word in enumerate(
+    'one two three four five six seven eight nine ten eleven twelve'.split(), 1)}
+NUMBERS |= {'a': 1, 'an': 1, 'fifteen': 15, 'twenty': 20, 'thirty': 30, 'forty': 40, 'forty-five': 45, 'sixty': 60}
+
+
+def quick_reminder(text):
+    """"Remind me to stretch in 2 minutes" without the AI, which sometimes gets these wrong."""
+    from desktop import LEAD, TAIL
+    text = TAIL.sub('', LEAD.sub('', text.strip()).rstrip('.!? '))
+    when = r'(?:in|after) (?P<half>half an hour|(?P<n>\d{1,5}|' + '|'.join(sorted(NUMBERS, key=len, reverse=True)) + r') (?P<unit>minutes?|mins?|hours?))'
+    for pattern in [r'remind me (?:to |about )?(?P<title>.+?) ' + when,
+                    r'remind me ' + when + r' (?:to |about )?(?P<title>.+)',
+                    when + r',? remind me (?:to |about )?(?P<title>.+)']:
+        match = re.fullmatch(pattern, text, re.I)
+        if match:
+            break
+    else:
+        return None
+    if match['n']:
+        amount = NUMBERS.get(match['n'].lower()) or int(match['n'])
+        minutes = amount * (60 if match['unit'].lower().startswith('h') else 1)
+    else:
+        minutes = 30
+    if not 1 <= minutes <= 525600:
+        return None
+    return validate_intent({**dict.fromkeys(FIELDS, ''), 'action': 'add_task',
+                            'title': match['title'].strip(), 'delay_minutes': minutes})
 
 
 def resolve_due(intent, now=None):
@@ -87,6 +116,42 @@ def ollama_api(route, body=None):
         return json.load(response)
 
 
+COMMANDS = '''open Notepad | open Chrome | open Downloads | open <app, file or folder name>
+open folder <name> | open file <name> | find <file or folder name>
+switch to <app> | close <app>
+volume up | volume down | mute | brightness up | brightness down
+bluetooth settings | wifi settings | display settings | sound settings | battery settings
+take a screenshot | lock computer
+search Google for <words> | search YouTube for <words> | play <song or video> on YouTube
+write <what to write, such as an essay on AI or an email to Sam about lunch>
+remind me to <task> in <number> minutes | show my tasks
+new tab | close tab | next tab | go back | refresh | scroll down | scroll up
+select all | copy | paste | undo | redo | save | press enter
+minimize window | maximize window | show desktop | snap left | snap right
+pause music | next track | previous track'''
+REPHRASE = {'type': 'object', 'properties': {'command': {'type': 'string'}}, 'required': ['command']}
+
+
+def rephrase(text, model):
+    """The request in the words of one exact command, or '' when none fits. The result is only ever
+    read by the exact-phrase parser, so the AI can't add anything that parser doesn't understand."""
+    if not model or 'cloud' in model.lower():
+        return ''
+    prompt = f'''Someone spoke to a voice assistant on their Windows laptop. Rewrite their request as one command it understands,
+using one of these patterns, with the part in angle brackets filled in from their own words:
+{COMMANDS}
+Reply as JSON with one field, command. Keep names exactly as they said them. If they asked a question, asked for more than
+one thing, or no pattern fits, reply with an empty command: a wrong command does more harm than none.
+Examples: "I want to look at my downloads" -> open Downloads. "make it a bit louder" -> volume up.
+"get rid of the calculator window" -> close calculator. "what's the weather like" -> empty.
+"open Word and type hello" -> empty. "can you help me write a thank you note to my aunt" -> write a thank you note to my aunt.'''
+    reply = ollama_api('chat', {'model': model, 'stream': False, 'format': REPHRASE, 'keep_alive': '10m',
+                                'messages': [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': text}],
+                                'options': {'temperature': 0, 'num_ctx': 2048, 'num_predict': 60}})
+    said = json.loads(reply['message']['content']).get('command', '')
+    return said.strip() if isinstance(said, str) and len(said) < 300 and '\n' not in said else ''
+
+
 def parse_command(text, model):
     if not model:
         raise ValueError('Set ollama_model in config.json to a local model from ollama list.')
@@ -96,8 +161,8 @@ def parse_command(text, model):
     if info.get('remote_host') or info.get('remote_model'):
         raise ValueError('This model uses a remote service. Select a local model.')
     now = datetime.now()
-    from desktop import NAMES
-    desktop_names = sorted(NAMES - {'confirm_action', 'cancel_action', 'save_reminder', 'type'})
+    from desktop import NAMES, FILE_ACTIONS, CONTROL, WRITING
+    desktop_names = sorted(NAMES - FILE_ACTIONS - WRITING - {CONTROL, 'confirm_action', 'cancel_action', 'save_reminder', 'type'})
     prompt = f'''You classify one English request for a student laptop assistant.
 Return only a JSON object matching this schema: {json.dumps(SCHEMA)}
 Current laptop local date/time: {now.isoformat(timespec="seconds")}; weekday: {now:%A}.
@@ -116,6 +181,9 @@ play_local: query is a local song name.
 help: use for questions and unsupported commands; message is a short helpful explanation.
 desktop: query MUST be one of these exact operation names: {desktop_names}.
 title is empty except: open_app -> a lowercase app name (e.g. notepad, chrome, word);
+open_item, open_file, open_folder, find_item -> the name of the file, folder or app, as the user said it;
+switch_to, close_app -> the name of an app that is already open;
+settings_page -> one topic such as bluetooth, wifi, display, sound or battery;
 website -> a bare domain such as wikipedia.org; web_search -> a search phrase;
 youtube_search or spotify_search -> a search phrase; youtube_play or spotify_play ->
 song/video title, preferably with artist. open_google, open_youtube, open_spotify -> empty title.
@@ -173,7 +241,7 @@ def folder_path(name, config):
         # Reads Windows redirected known-folder paths, including OneDrive Documents.
         import winreg
         value = {'Documents': 'Personal', 'Desktop': 'Desktop', 'Music': 'My Music',
-                 'Downloads': '{374DE290-123F-4565-9164-39C4925E467B}'}[name]
+                 'Downloads': '{374DE290-123F-4565-9164-39C4925E467B}', 'Pictures': 'My Pictures', 'Videos': 'My Video'}[name]
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
                     r'Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders') as key:
