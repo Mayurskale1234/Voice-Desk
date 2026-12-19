@@ -16,8 +16,12 @@ WAKE_SAMPLES = int(2.5 * 16000)  # How much of an utterance is checked for the w
 
 
 def speak_process(text):
-    import pyttsx3
     config = json.loads((ROOT / 'config.json').read_text(encoding='utf-8'))
+    if sys.platform == 'darwin':
+        # The built-in macOS voice; pyttsx3's Mac driver is unreliable on recent Python.
+        subprocess.run(['say', '-r', str(config.get('speech_rate', 170)), text], check=True)
+        return
+    import pyttsx3
     engine = pyttsx3.init()
     engine.setProperty('rate', config.get('speech_rate', 170))
     engine.say(text)
@@ -41,6 +45,7 @@ import computer
 import screen as screens
 import writer
 from online import ONLINE_ACTIONS
+from theme import font
 
 
 STOP_WORDS = {'stop', 'stop it', 'stop now', 'stop control', 'stop controlling', 'cancel', 'cancel action', 'stop listening'}
@@ -592,7 +597,7 @@ class Assistant:
             x0, y0, x1, y1 = grid_cell(self.grid_bounds, number)
             canvas.create_rectangle(x0, y0, x1, y1, outline='#67ffff', width=3)
             canvas.create_text((x0+x1)/2, (y0+y1)/2, text=str(number), fill='white',
-                               font=('Segoe UI', max(10, min(38, int((y1-y0)/2))), 'bold'))
+                               font=font(max(10, min(38, int((y1-y0)/2))), 'bold'))
 
     def save_task(self):
         if not self.pending:

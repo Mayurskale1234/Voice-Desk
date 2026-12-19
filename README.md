@@ -1,6 +1,6 @@
 # Voice Desk
 
-A voice assistant for Windows 10/11. You say "Assistant, …" and your laptop does it: open apps and folders, type what you say, press keys, scroll, click, control windows and music, search Google/YouTube/Spotify, and set spoken reminders.
+A voice assistant for Windows 10/11 and macOS. You say "Assistant, …" and your laptop does it: open apps and folders, type what you say, press keys, scroll, click, control windows and music, search Google/YouTube/Spotify, and set spoken reminders.
 
 Speech recognition (Whisper) and command understanding (Ollama) both run on your own computer, and no audio is saved or uploaded. Only the Google, YouTube and Spotify commands and [screen control](#let-it-use-the-screen) use the internet, and you can switch those off.
 
@@ -8,7 +8,7 @@ Speech recognition (Whisper) and command understanding (Ollama) both run on your
 
 ## Run it
 
-You need **Windows 10/11**, **Python 3.12** with tkinter (included in the python.org installer), and **[Ollama](https://ollama.com/download)**.
+You need **Windows 10/11** or **macOS** (see [On a Mac](#on-a-mac)), **Python 3.12** with tkinter (included in the python.org installer), and **[Ollama](https://ollama.com/download)**.
 
 **1. Clone and install**
 
@@ -52,6 +52,17 @@ You can also double-click **`Start_Assistant.pyw`** to open it without a command
 > Assistant, stop listening
 
 The [UI_GUIDE.md](UI_GUIDE.md) file walks through the dashboard on first run. To play Spotify songs directly, see [SPOTIFY_SETUP.md](SPOTIFY_SETUP.md) (needs Spotify Premium).
+
+### On a Mac
+
+The steps are the same, with `python3` in place of `python`. Python from python.org includes tkinter; with Homebrew, also run `brew install python-tk@3.12`. To start it by double-click, use **`Start_Assistant.command`**.
+
+macOS asks for two permissions, for the app you start Voice Desk from (Terminal, VS Code, …):
+
+- **Microphone:** asked the first time you record. Allow it.
+- **Accessibility:** needed to type, click, press keys and move windows. Add the app in **System Settings → Privacy & Security → Accessibility**, then quit and reopen it. `python3 check_setup.py` tells you if this is still missing.
+
+Commands work the same, with Mac equivalents: "open Notepad" opens TextEdit, "open File Explorer" opens Finder, and "open Paint" opens Preview. You can also say "open Safari", "open Finder" or "open TextEdit". Shortcuts use ⌘ (copy is ⌘C, back is ⌘[). Minimize, maximize, snap left/right and close window act on the front window directly. "Show desktop" hides other apps, and "lock computer" uses Control-⌘-Q. "Cancel shutdown" only exists on Windows. Shut down and restart go through the normal macOS request, so apps can still ask you to save.
 
 ## What you can say
 
@@ -106,7 +117,8 @@ Say “Assistant, take control and search Google for whales”. Voice Desk looks
 
 ```
 Voice-Desk/
-├── Start_Assistant.pyw        double-click launcher (no command window)
+├── Start_Assistant.pyw        double-click launcher on Windows (no command window)
+├── Start_Assistant.command    double-click launcher on macOS
 ├── app.py                     entry point: voice session, command flow, confirmations, grid overlay
 ├── dashboard.py               the window: Assistant, Reminders, Commands, Activity, Settings pages
 ├── theme.py                   colours, fonts and rounded widget styles for the window
@@ -118,6 +130,7 @@ Voice-Desk/
 ├── writer.py                  writes text with the local AI and types it where the cursor is
 ├── claude_online.py           asks Claude for the next step; keeps the key in Windows Credential Manager
 ├── file_changes.py            renames, moves and recycles one confirmed file or folder
+├── mac_desktop.py             the macOS versions: front app, open -a, ⌘ shortcuts, media keys, window moves
 ├── core.py                    local Ollama for free-form wording, reminder dates, task database
 ├── online.py                  Google, YouTube and Spotify search commands
 ├── spotify_control.py         optional Spotify playback through the official API
@@ -219,16 +232,17 @@ The tests cover command checks, reminders, confirmations and the app flow, with 
 ## Troubleshooting
 
 - **Missing voice model:** run `python download_voice_model.py` once with internet.
-- **No microphone:** allow desktop apps to use the microphone in Windows Settings → Privacy. Run `python -m sounddevice` and put your device number in `microphone_device`.
+- **No microphone:** allow desktop apps to use the microphone in Windows Settings → Privacy (on a Mac: System Settings → Privacy & Security → Microphone). Run `python -m sounddevice` and put your device number in `microphone_device`.
 - **Wrong words heard:** use a headset or a quieter room, or switch `whisper_model` to `small.en`.
 - **Hands-free misses commands:** start with "Assistant", pause after the command, and wait for the reply before the next one.
 - **Input goes to the wrong window:** click the app you want first, then speak.
+- **Mac: nothing gets typed or clicked:** give Accessibility permission (see [On a Mac](#on-a-mac)) and restart the Terminal or editor you started it from.
 - **Phrase not understood:** use the exact phrases from the table above. The transcript appears on the Activity page.
 - **Slow:** keep `llama3.2`, close heavy apps, and prefer exact phrases (they skip the AI step).
 
 ## Limits
 
 - Reminders only fire while the app is open (minimizing it is fine) and the laptop is awake.
-- Admin windows and the Windows sign-in/UAC screens ignore its input.
+- Admin windows and the Windows sign-in/UAC screens ignore its input. On a Mac, password fields and the login screen ignore it.
 - The grid clicks where you point it. Finding buttons on its own needs [screen control](#let-it-use-the-screen).
 - Mouse and grid control use the primary monitor only.

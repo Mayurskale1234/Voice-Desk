@@ -1,4 +1,4 @@
-"""Windows controls. No LLM-generated shell, paths, scripts, or arbitrary hotkeys."""
+"""Windows and macOS controls. No LLM-generated shell, paths, scripts, or arbitrary hotkeys."""
 import ctypes
 import os
 import re
@@ -15,6 +15,7 @@ import file_changes
 from online import ONLINE_ACTIONS, QUERY_ACTIONS, parse_online, run_online
 from screen import put_text
 from writer import writing_request
+import mac_desktop as mac
 
 SHORTCUTS = {
     'copy': ('ctrl', 'c'), 'paste': ('ctrl', 'v'), 'cut': ('ctrl', 'x'),
@@ -88,7 +89,8 @@ ALIASES = {
 APP_ALIASES = {'file explorer': 'explorer', 'vs code': 'vscode', 'visual studio code': 'vscode',
                'google chrome': 'chrome', 'microsoft edge': 'edge',
                'microsoft word': 'word', 'microsoft excel': 'excel',
-               'power point': 'powerpoint', 'spotify app': 'spotify'}
+               'power point': 'powerpoint', 'spotify app': 'spotify',
+               'textedit': 'notepad', 'finder': 'explorer'}
 MISHEARD = {'crow': 'Chrome', 'crew': 'Chrome', 'crome': 'Chrome', 'krome': 'Chrome', 'chrom': 'Chrome',
             'spatifia': 'Spotify', 'spotifi': 'Spotify', 'spotty fly': 'Spotify', 'what\'s app': 'WhatsApp',
             'whats app': 'WhatsApp', 'note pad': 'Notepad', 'calculate her': 'Calculator', 'power point': 'PowerPoint'}
@@ -287,7 +289,7 @@ def exact_command(text):
     if lower.startswith('open '):
         app = lower[5:]
         app = APP_ALIASES.get(app, app)
-        if app in set(APP_EXES) | {'chrome'}:
+        if app in set(APP_EXES) | set(mac.MAC_APPS):
             return Command('open_app', app)
     return None
 
@@ -325,6 +327,8 @@ class Desktop:
         self.opened = []  # What Voice Desk opened: (name, windows that were already there).
 
     def foreground(self):
+        if sys.platform == 'darwin':
+            return mac.frontmost()
         if sys.platform != 'win32':
             return 0
         api = ctypes.windll.user32
@@ -332,6 +336,8 @@ class Desktop:
         return api.GetForegroundWindow() or 0
 
     def is_ours(self, hwnd):
+        if sys.platform == 'darwin':
+            return mac.is_ours(hwnd)
         if sys.platform != 'win32' or not hwnd:
             return False
         pid = ctypes.c_ulong()
@@ -339,6 +345,8 @@ class Desktop:
         return pid.value == os.getpid()
 
     def title(self, hwnd):
+        if hwnd and sys.platform == 'darwin':
+            return mac.app_name(hwnd)
         if not hwnd or sys.platform != 'win32':
             return 'unknown window'
         buf = ctypes.create_unicode_buffer(512)
@@ -352,17 +360,25 @@ class Desktop:
         if current != target:
             if current and not self.is_ours(current):
                 raise ValueError('The active window changed while processing. Repeat the command in the intended app.')
-            api = ctypes.windll.user32
-            if not api.IsWindow(ctypes.c_void_p(target)):
-                raise ValueError('The target window has closed.')
-            if api.IsIconic(ctypes.c_void_p(target)):
-                api.ShowWindow(ctypes.c_void_p(target), 9)
-            api.SetForegroundWindow(ctypes.c_void_p(target))
-            time.sleep(0.2)
-            if self.foreground() != target:
-                raise ValueError('Windows blocked focus restoration. Select the intended app and try hands-free mode.')
+            if sys.platform == 'darwin':
+                mac.activate(target)
+            else:
+                api = ctypes.windll.user32
+                if not api.IsWindow(ctypes.c_void_p(target)):
+                    raise ValueError('The target window has closed.')
+                if api.IsIconic(ctypes.c_void_p(target)):
+                    api.ShowWindow(ctypes.c_void_p(target), 9)
+                api.SetForegroundWindow(ctypes.c_void_p(target))
+            for _ in range(10):
+                time.sleep(0.1)
+                if self.foreground() == target:
+                    break
+            else:
+                raise ValueError('The system blocked focus restoration. Select the intended app and try hands-free mode.')
 
     def open_app(self, name):
+        if sys.platform == 'darwin':
+            return mac.open_app(name, self.config)
         if name == 'chrome':
             from core import chrome_path
             path = chrome_path(self.config)
@@ -451,10 +467,12 @@ class Desktop:
             raise ValueError('The windows to close need to be shown to you first.')
         if name in ONLINE_ACTIONS:
             return run_online(name, value, self.config, cancel_event)
-        if sys.platform != 'win32':
-            raise ValueError('Desktop controls in this version require Windows.')
-        if name not in GLOBAL_ACTIONS:
+        if sys.platform not in ('win32', 'darwin'):
+            raise ValueError('Desktop controls in this version require Windows or macOS.')
+        if name not in GLOBAL_ACTIONS and not (sys.platform == 'darwin' and name == 'show_desktop'):
             self.focus(target)
+        if sys.platform == 'darwin':
+            return self.execute_mac(command, target, cancel_event)
         if name in ['open_app', 'open_item', 'open_file', 'open_folder']:
             before = {window[0] for window in computer.open_windows()}
             result = self.open_app(value) if name == 'open_app' else self.use_computer(name, value, cancel_event)
@@ -478,29 +496,71 @@ class Desktop:
         elif name in ['minimize', 'maximize']:
             ctypes.windll.user32.ShowWindow(ctypes.c_void_p(target), 6 if name == 'minimize' else 3)
         else:
-            import pyautogui as pg
-            pg.FAILSAFE = True
-            pg.PAUSE = 0.1
-            if name in SHORTCUTS:
-                pg.hotkey(*SHORTCUTS[name])
-            elif name in KEYS:
-                pg.press(KEYS[name])
-            elif name == 'type':
-                pg.failSafeCheck()
-                if not put_text(value, lambda: self.foreground() == target and not (cancel_event and cancel_event.is_set())):
-                    raise ValueError('Typing stopped because the window changed or you cancelled.')
-            elif name in ['click', 'double_click', 'right_click']:
-                pg.click(clicks=2 if name == 'double_click' else 1,
-                         button='right' if name == 'right_click' else 'left', interval=0.12)
-            elif name.startswith('scroll_'):
-                pg.scroll(min(int(value or 5), 30) * (1 if name == 'scroll_up' else -1))
-            elif name.startswith('mouse_'):
-                amount = int(value or 100)
-                dx, dy = {'mouse_left': (-amount, 0), 'mouse_right': (amount, 0),
-                          'mouse_up': (0, -amount), 'mouse_down': (0, amount)}[name]
-                pos = pg.position()
-                width, height = pg.size()
-                pg.moveTo(max(1, min(width-2, pos.x+dx)), max(1, min(height-2, pos.y+dy)), 0.2)
+            self.pointer_and_keys(name, value, target, cancel_event, SHORTCUTS)
+        return self.done(name, value)
+
+    @staticmethod
+    def done(name, value):
         if name in ['shutdown', 'restart']:
-            return 'Requested immediate ' + name + '. Windows may ask you to save open work.'
+            return 'Requested immediate ' + name + '. Open apps may ask you to save your work.'
         return 'Done: ' + name.replace('_', ' ') + (f' {value}' if name != 'type' and value else '')
+
+    def execute_mac(self, command, target, cancel_event=None):
+        name, value = command.name, command.value
+        if name == 'open_app':
+            self.open_app(value)
+        elif name == 'website':
+            if not self.config.get('allow_web', False):
+                raise ValueError('Web browsing is disabled. Enable allow_web in config.json to use it online.')
+            if not webbrowser.open('https://' + value, new=2):
+                raise ValueError('Could not open your browser.')
+        elif name == 'lock':
+            mac.lock()
+        elif name in ['shutdown', 'restart', 'cancel_shutdown']:
+            mac.power(name)
+        elif name in mac.MEDIA_KEYS:
+            mac.media_key(name)
+        elif name in mac.WINDOW_ACTIONS:
+            mac.window_action(name, target)
+        else:
+            mac.require_accessibility()
+            self.pointer_and_keys(name, value, target, cancel_event, mac.MAC_SHORTCUTS)
+        return self.done(name, value)
+
+    def pointer_and_keys(self, name, value, target, cancel_event, shortcuts):
+        import pyautogui as pg
+        pg.FAILSAFE = True
+        pg.PAUSE = 0.1
+        # PyAutoGUI drops Shift on macOS ("Hello" → "hello"), so type Unicode there.
+        write = (lambda text: (pg.failSafeCheck(), mac.type_text(text))) if sys.platform == 'darwin' \
+            else (lambda text: pg.write(text, interval=0.02))
+        if name in shortcuts:
+            pg.hotkey(*shortcuts[name], interval=0.05)
+        elif name in KEYS:
+            pg.press(KEYS[name])
+        elif name == 'type' and sys.platform != 'darwin':
+            pg.failSafeCheck()
+            if not put_text(value, lambda: self.foreground() == target and not (cancel_event and cancel_event.is_set())):
+                raise ValueError('Typing stopped because the window changed or you cancelled.')
+        elif name == 'type':
+            # Chunk typing so corner fail-safe is checked throughout a long sentence.
+            for offset in range(0, len(value), 20):
+                if cancel_event and cancel_event.is_set():
+                    raise ValueError('Dictation cancelled.')
+                if self.foreground() != target:
+                    raise ValueError('Window changed during dictation; stopped typing.')
+                write(value[offset:offset+20])
+        elif name in ['click', 'double_click', 'right_click']:
+            pg.click(clicks=2 if name == 'double_click' else 1,
+                     button='right' if name == 'right_click' else 'left', interval=0.12)
+        elif name.startswith('scroll_'):
+            pg.scroll(min(int(value or 5), 30) * (1 if name == 'scroll_up' else -1))
+        elif name.startswith('mouse_'):
+            amount = int(value or 100)
+            dx, dy = {'mouse_left': (-amount, 0), 'mouse_right': (amount, 0),
+                      'mouse_up': (0, -amount), 'mouse_down': (0, amount)}[name]
+            pos = pg.position()
+            width, height = pg.size()
+            pg.moveTo(max(1, min(width-2, pos.x+dx)), max(1, min(height-2, pos.y+dy)), 0.2)
+        else:
+            raise ValueError('This command is not available on this computer.')

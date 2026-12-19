@@ -15,8 +15,15 @@ WELL, WELL_KEY, WELL_TEXT, WELL_MUTED = '#16203a', '#2a3860', '#eef2fa', '#a9b5c
 SIGNAL, SIGNAL_SOFT = '#f5b335', '#ffefc9'
 ACTION, STOP, GOOD = '#2747c9', '#c23a2d', '#1f7a4d'
 
-DISPLAY, DISPLAY_BOLD = 'Bahnschrift', 'Bahnschrift SemiBold'
-TEXT_FACE, MONO = 'Segoe UI', 'Consolas'
+MAC = sys.platform == 'darwin'
+# Bahnschrift, Segoe UI and Consolas are Windows fonts; macOS has its own equivalents.
+DISPLAY, DISPLAY_BOLD = ('Helvetica Neue', 'Helvetica Neue Medium') if MAC else ('Bahnschrift', 'Bahnschrift SemiBold')
+TEXT_FACE, MONO = ('Helvetica Neue', 'Menlo') if MAC else ('Segoe UI', 'Consolas')
+
+
+def font(size, weight='normal', family=None):
+    # Tk on macOS draws points at 72 dpi, so the same size looks smaller than on Windows.
+    return (family or TEXT_FACE, size + 2 if MAC else size, weight)
 
 
 def sharpen():
