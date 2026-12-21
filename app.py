@@ -37,7 +37,7 @@ os.environ['HF_HUB_DISABLE_TELEMETRY'] = '1'
 import tkinter as tk
 from tkinter import ttk, messagebox
 from core import Stopped, TaskStore, parse_command, quick_reminder, rephrase, resolve_due, run_action, ollama_api, ollama_stream
-from desktop import Desktop, Command, fast_command, hear, wake_command, wake_pattern, grid_cell, CONFIRM_ACTIONS, CONTROL, FILE_ACTIONS, NAMED_ACTIONS, NOTE_ACTIONS, TWO_REQUESTS, WINDOW, WRITING
+from desktop import Desktop, Command, fast_command, hear, wake_command, wake_pattern, grid_cell, CONFIRM_ACTIONS, CONTROL, FILE_ACTIONS, NAMED_ACTIONS, NOTE_ACTIONS, SEARCH_HERE, TWO_REQUESTS, WINDOW, WRITING
 from voice import Voice
 import claude_online
 import computer
@@ -87,7 +87,19 @@ def understood(said, text):
         return None
     if command.name == 'youtube_play' and 'youtube' not in text.lower():
         return Command('play_song', command.value)  # The AI guessed YouTube; the owner didn't say it.
+    if command.name in ('youtube_search', 'spotify_search', 'web_search') and not re.search(r'youtube|spotify|google|web|internet|online', text, re.I):
+        return Command(SEARCH_HERE, command.value[:80])  # The AI guessed where; search in the app opened last instead.
     return command
+
+
+def browser_named(name):
+    """The Mac browser this name means, such as "chrome" for Google Chrome, or ''."""
+    name = re.sub(r' (?:browser|app)$', '', (name or '').lower().strip())
+    for browser in mac_apps.BROWSERS:
+        full = browser.lower()
+        if name and name in (full, re.sub(r'^(?:google|microsoft) | browser$', '', full)):
+            return browser
+    return ''
 
 
 SMALL_WORDS = {'a', 'an', 'the', 'my', 'to', 'of', 'on', 'in', 'for', 'about', 'and', 'with', 'me', 'some', 'short'}
@@ -119,7 +131,7 @@ class Assistant:
         self.stop = threading.Event()
         self.voice_stop = threading.Event()
         self.voice_stop.set()
-        self.voice_thread = None
+        self.voice_thread = self.recorder = None
         self.awake = False  # Hands-free only: the wake phrase was heard, so the next words are a command.
         self.cycle_done = threading.Event()
         self.cycle_done.set()
@@ -132,6 +144,7 @@ class Assistant:
         self.expecting, self.expected_at = '', 0  # It asked what to write or change, and is waiting for the answer.
         self.chatting = None  # Stops the answer being thought of.
         self.awake_since = 0
+        self.summoned = False  # Called by a click on the capsule, so a moment of silence doesn't end it.
         self.history, self.last_result = [], ''  # The conversation so far, and what was last done.
         self.voice = Voice(self.config, self.audio_lock)
         self.desktop = Desktop(self.config)
@@ -153,6 +166,10 @@ class Assistant:
         threading.Thread(target=self.speaker_loop, daemon=True).start()
         self.root.after(200, self.poll)
         self.root.protocol('WM_DELETE_WINDOW', self.close)
+        if sys.platform == 'darwin':
+            # macOS asking Voice Desk to quit (shutting down, logging out, Quit in the Dock): close properly, so the
+            # microphone and speech threads stop before Python does. Without this Tk exits at once and Python crashed.
+            self.root.createcommand('::tk::mac::Quit', self.quit)
         self.load_models()
         threading.Thread(target=self.warm_up, daemon=True).start()
         if self.config.get('listen_on_start', False):
@@ -745,7 +762,8 @@ class Assistant:
             self.voice.load()
             wake = self.config.get('wake_phrase', 'assistant')
             heard = queue.Queue()
-            threading.Thread(target=self.keep_recording, args=(stop_event, heard), daemon=True).start()
+            self.recorder = threading.Thread(target=self.keep_recording, args=(stop_event, heard), daemon=True)
+            self.recorder.start()
             while not stop_event.is_set() and not self.stop.is_set():
                 try:
                     recording = heard.get(timeout=0.1)
@@ -756,7 +774,7 @@ class Assistant:
                 audio, target, echo = recording
                 was_awake = self.awake
                 if audio is None:
-                    if was_awake and (self.expecting or self.pending_action or self.offer) and time.monotonic() - self.awake_since < 7:
+                    if was_awake and (self.expecting or self.pending_action or self.offer or self.summoned) and time.monotonic() - self.awake_since < 7:
                         continue  # The silence was while it was still asking.
                     self.awake = False
                     if was_awake:
@@ -778,6 +796,7 @@ class Assistant:
                 if was_awake and not command_text and time.monotonic() - self.awake_since < 8:
                     continue  # A cough or a click, not words: still waiting for the command.
                 self.awake = kind == 'awake'
+                self.summoned = False
                 if kind in ('awake', 'run') and sys.platform == 'darwin':
                     self.quiet_music(command_text)
                 interrupted = kind in ('awake', 'run') and (self.chatting or self.speaking.is_set() or not self.speech.empty())
@@ -879,13 +898,38 @@ class Assistant:
         recent = self.recent_app()
         return 'music' in recent and 'youtube' not in recent or self.desktop.title(target) == 'Music'
 
+    def search_where(self, words, target):
+        """A search with no place named goes to the app opened last: a browser searches Google there, YouTube,
+        Spotify and Notes search themselves, and any other app uses its own search box, or says it has none."""
+        place = self.recent_app()
+        if place == 'youtube':
+            return Command('youtube_search', words), target
+        if place == 'spotify':
+            return Command('spotify_search', words), target
+        if place == 'notes' and sys.platform == 'darwin':
+            return Command('note_edit', 'search|' + words), target
+        if browser_named(place) or place in ('browser', 'google') or sys.platform != 'darwin':
+            return Command('web_search', words), target
+        pid = target
+        if place:  # That app, even when another one has come in front since.
+            pid = next((int(app.processIdentifier()) for name, app in mac_apps.running() if name.lower() == place or browser_named(place) == name), target)
+        front = browser_named(mac_window.mac.app_name(pid)) if pid else ''
+        if front:
+            import online
+            online.BROWSER = front
+            return Command('web_search', words), target
+        return Command('window_do', 'search|' + words), pid
+
     def in_context(self, command, target):
         """Build on the last command: after "open notes", an essay goes into Notes."""
         name, value = command.name, command.value
         place = self.recent_app()
         if sys.platform == 'darwin':
             import online
-            online.BROWSER = next((browser for browser in mac_apps.BROWSERS if place == browser.lower()), '') or (online.BROWSER if place in ('youtube', 'browser') else '')
+            online.BROWSER = browser_named(place) or (online.BROWSER if place in ('youtube', 'browser') else '')
+        if name == SEARCH_HERE:
+            command, target = self.search_where(value, target)
+            name, value = command.name, command.value
         if name == 'play_song':  # A song goes to the app that was opened last, until another one is.
             if 'youtube' in place or any(place == browser.lower() for browser in mac_apps.BROWSERS) or place in ('browser', 'google'):
                 command = Command('youtube_play', value)
@@ -1019,13 +1063,18 @@ class Assistant:
             return
         if name in FILE_ACTIONS or name in ('close_app', 'note_remove'):
             self.prepare_change(command, target)
+        elif name == 'lock' and self.power_question():
+            self.pending_action = None  # "Lock" as the answer to "shut down?": that is the yes, for locking.
+            self.say('Okay, locking your Mac.')
+            self.execute_control(command, target, confirmed=True)
         elif name in CONFIRM_ACTIONS:
             self.pending_action = (command, target, time.monotonic() + 45)
             suffix = f' in {self.desktop.title(target)}' if name in ['close_tab', 'close_window'] else ''
             warning = ' Save your work first; this starts immediately after confirmation.' if name in ['shutdown', 'restart'] else ''
             message = f'Request: {name.replace("_", " ")}{" " + command.value if command.value else ""}{suffix}.{warning} Say {self.wake_word()}, confirm action, or {self.wake_word()}, cancel action.'
             if sys.platform == 'darwin':
-                message = {'shutdown': 'Your apps can still ask you to save. Shall I shut down your Mac?', 'restart': 'Your apps can still ask you to save. Shall I restart your Mac?',
+                message = {'shutdown': 'Shall I shut down your Mac? Say yes, or say lock to just lock it.',
+                           'restart': 'Shall I restart your Mac? Say yes, or say lock to just lock it.',
                            'lock': 'Shall I lock your Mac?'}.get(name, f'Shall I {name.replace("_", " ")}{suffix}?')
             self.preview.set(message)
             self.report(message)
@@ -1033,6 +1082,11 @@ class Assistant:
             self.finish()
         else:
             self.execute_control(command, target)
+
+    def power_question(self):
+        """True while Leo is waiting for a yes to shut down or restart."""
+        pending = self.pending_action
+        return bool(pending) and getattr(pending[0], 'name', '') in ('shutdown', 'restart') and time.monotonic() <= pending[2]
 
     def prepare_change(self, command, target):
         """Find the exact file or windows first, so the question names what will really happen."""
@@ -1314,12 +1368,27 @@ class Assistant:
         if not self.stop.is_set():
             self.root.after(200, self.poll)
 
+    def summon(self):
+        """Listen for a command now, as if its name had been said. Only while hands-free listening is on."""
+        if self.voice_stop.is_set():
+            return
+        self.awake, self.summoned, self.awake_since = True, True, time.monotonic()
+        if sys.platform == 'darwin':
+            self.hush()  # Stop talking, so it hears you.
+
     def close(self):
+        from dashboard import pill_only
+        if pill_only(self.config):
+            self.root.withdraw()  # The capsule stays. Its menu has Quit.
+            return
         if messagebox.askokcancel(f'Close {self.wake_word()}?',
                 'Spoken reminders stop while the app is closed. Overdue reminders appear when you reopen it.'):
             self.quit()
 
     def quit(self):
+        if getattr(self, 'quitting', False):
+            return
+        self.quitting = True
         self.stop.set()
         self.stop_control()
         self.voice_stop.set()
@@ -1327,6 +1396,9 @@ class Assistant:
         self.cycle_done.set()
         if self.audio_lock.acquire(timeout=1.5):  # Let the microphone close first, or Python crashes on the way out.
             self.audio_lock.release()
+        for thread in (getattr(self, 'recorder', None), self.voice_thread):
+            if thread and thread.is_alive() and thread is not threading.current_thread():
+                thread.join(2.0)  # The speech detector must not be running while Python closes its libraries.
         self.dashboard.shutdown()
         self.store.db.close()
         self.root.destroy()

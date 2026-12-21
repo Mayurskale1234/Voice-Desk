@@ -54,6 +54,8 @@ WRITING = {'write', 'type_draft'}
 NOTE_ACTIONS = {'note_edit', 'note_remove'}
 # The window in front on a Mac: 'action|details', only from the user's own words. See mac_window.py.
 WINDOW = {'window_do'}
+# "search …" with no place named: app.py searches in the app opened last (a browser, YouTube, Notes, or that app's own search box).
+SEARCH_HERE = 'search_here'
 CONTROL = 'control_screen'  # A whole task, carried out step by step in agent.py.
 # 'play_song' is a song by name: app.py decides whether it is for Apple Music or YouTube. 'music_play' plays from the Music library.
 SONGS = {'play_song', 'music_play', 'pause_music', 'resume_music'}
@@ -62,7 +64,7 @@ GLOBAL_ACTIONS = SONGS | {'volume_up', 'volume_down', 'mute', 'play_pause', 'nex
                   'lock', 'shutdown', 'restart', 'cancel_shutdown'} | ONLINE_ACTIONS | COMPUTER_ACTIONS
 POINTER = {'click', 'double_click', 'right_click', 'scroll_up', 'scroll_down', 'mouse_up', 'mouse_down', 'mouse_left', 'mouse_right'}
 CONFIRM_ACTIONS = {'close_app', 'close_window', 'close_tab', 'lock', 'shutdown', 'restart'}
-NAMES = SONGS | set(SHORTCUTS) | set(KEYS) | UI_ACTIONS | GLOBAL_ACTIONS | FILE_ACTIONS | WRITING | NOTE_ACTIONS | WINDOW | {CONTROL} | {
+NAMES = SONGS | set(SHORTCUTS) | set(KEYS) | UI_ACTIONS | GLOBAL_ACTIONS | FILE_ACTIONS | WRITING | NOTE_ACTIONS | WINDOW | {CONTROL, SEARCH_HERE} | {
     'type', 'click', 'double_click', 'right_click', 'scroll_up', 'scroll_down',
     'mouse_up', 'mouse_down', 'mouse_left', 'mouse_right'}
 APP_EXES = {'notepad': 'notepad.exe', 'calculator': 'calc.exe', 'explorer': 'explorer.exe',
@@ -149,6 +151,9 @@ def validate(command):
     elif command.name == 'settings_page':
         if not re.fullmatch(r'[A-Za-z -]{0,40}', command.value):
             raise ValueError('Say a settings page, such as Bluetooth settings.')
+    elif command.name == SEARCH_HERE:
+        if not command.value.strip() or len(command.value) > 80 or not command.value.isprintable() or '|' in command.value:
+            raise ValueError('Say what to search for, such as “search AI schools”.')
     elif command.name == 'website' or command.name in QUERY_ACTIONS:
         if not command.value.strip() or any(ord(c) < 32 for c in command.value):
             raise ValueError('Specify a website or search phrase.')
@@ -278,6 +283,7 @@ TAKE_CONTROL = re.compile(
 # The whole computer, never an app: "shut down Notes" is left to close_app. Both always ask first.
 MACHINE = r'(?: (?:down|off))?(?: (?:the|my|this) (?:mac|macbook|computer|laptop|pc|system|machine))?(?: (?:down|off))?(?: now)?'
 POWER = re.compile(r'(?P<again>restart|reboot)' + r'(?: (?:the|my|this) (?:mac|macbook|computer|laptop|pc|system|machine))?(?: now)?|(?:shut ?down|power off|power down|(?:shut|turn|switch|power)(?= (?:the|my|this)\b.* (?:down|off)\b|(?: (?:down|off)) (?:the|my|this)\b)' + MACHINE + r')(?: (?:the|my|this) (?:mac|macbook|computer|laptop|pc|system|machine))?(?: now)?')
+LOCK = re.compile(r'(?:(?:just|only|please) )?lock (?:it|(?:the|my|this) (?:mac|macbook|computer|laptop|pc|screen|system|machine))(?: (?:instead|now|please))?|lock screen')
 QUIT_ME = re.compile(r'(?:(?:close|quit|exit|shut|shut down|turn off|switch off) (?:yourself|voice ?desk|leo|the assistant)(?: (?:down|off))?|(?:turn|switch) (?:yourself|leo) off|go away)')
 
 
@@ -295,6 +301,8 @@ def exact_command(text):
         return Command('restart' if power['again'] else 'shutdown')
     if QUIT_ME.fullmatch(lower):
         return Command('quit_assistant')
+    if LOCK.fullmatch(lower):
+        return Command('lock')
     in_window = mac_window.parse(raw) if sys.platform == 'darwin' and lower not in ALIASES and lower[6:].replace(' ', '_') not in KEYS else None
     if in_window:
         return validate(Command('window_do', in_window))
@@ -312,10 +320,13 @@ def exact_command(text):
     online = parse_online(raw)
     if online:
         return validate(Command(*online))
+    bare = re.fullmatch(r'(?:search|look up)(?: for)? (.+?)[.!?]?', raw, re.I)
+    if bare:
+        return validate(Command(SEARCH_HERE, bare[1].strip()))
     if lower in ALIASES:
         return Command(ALIASES[lower])
     simple = lower.replace(' ', '_')
-    if simple in NAMES - ({'type', 'open_app', 'website', 'grid'} | NAMED_ACTIONS | FILE_ACTIONS | WRITING | NOTE_ACTIONS | WINDOW | {CONTROL} | QUERY_ACTIONS):
+    if simple in NAMES - ({'type', 'open_app', 'website', 'grid', SEARCH_HERE} | NAMED_ACTIONS | FILE_ACTIONS | WRITING | NOTE_ACTIONS | WINDOW | {CONTROL} | QUERY_ACTIONS):
         return Command(simple)
     if lower.startswith('press '):
         key = lower[6:].replace(' ', '_')

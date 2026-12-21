@@ -3,7 +3,8 @@ import threading
 import time
 import unittest
 from unittest.mock import patch
-from dashboard import action_question, plain_error, Dashboard
+import sys
+from dashboard import action_question, plain_error, pill_only, Dashboard
 from desktop import Command, CONFIRM_ACTIONS
 from theme import meter_height
 from voice import Voice
@@ -67,6 +68,35 @@ class PillTests(unittest.TestCase):
                             ({'outcome': ('done', 'Yes', now - 60)}, 'waiting')]:
             self.assertEqual(self.look(**state)[0], look, state)
         self.assertEqual(self.look(busy=True)[1], 'Open notes')
+
+    def test_a_suggestion_waiting_for_yes_is_asking(self):
+        self.assertEqual(self.look(offer='Open Notes?', offer_words='Shall I open Notes?', offer_time=time.monotonic())[:2], ('asking', 'Shall I open Notes?'))
+
+    def test_opens_as_just_the_capsule_on_a_mac(self):
+        with patch('dashboard.MAC', True):
+            self.assertTrue(pill_only({}))
+            self.assertFalse(pill_only({'pill_only': False}))
+            self.assertFalse(pill_only({'show_pill': False}))  # Never hide the window with nothing else on screen.
+        with patch('dashboard.MAC', False):
+            self.assertFalse(pill_only({}))
+
+
+@unittest.skipUnless(sys.platform == 'darwin', 'The capsule is drawn with macOS libraries.')
+class CapsuleTests(unittest.TestCase):
+    def test_sizes(self):
+        import mac_pill
+        self.assertEqual(mac_pill.capsule_size('waiting', 300, False), (mac_pill.SMALL_W, mac_pill.SMALL_H))
+        self.assertEqual(mac_pill.capsule_size('done', 10, False)[0], 220)  # Never too small to read.
+        self.assertEqual(mac_pill.capsule_size('speaking', 2000, True)[0], mac_pill.WIDEST)  # Never wider than the panel.
+        self.assertGreater(mac_pill.capsule_size('awake', 100, True)[1], mac_pill.capsule_size('working', 100, False)[1])
+
+    def test_every_state_has_a_look_and_eyes(self):
+        import mac_pill
+        for mode in ['off', 'loading', 'waiting', 'awake', 'working', 'speaking', 'asking', 'done', 'error']:
+            self.assertIn(mode, mac_pill.LOOKS)
+            width, height, filled, _ = mac_pill.eye_shape(mode, 0)
+            self.assertTrue(width > 0 and height > 0)
+        self.assertFalse(mac_pill.eye_shape('done', 0)[2])  # Happy arches are lines, not filled.
 
 
 if __name__ == '__main__':

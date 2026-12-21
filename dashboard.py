@@ -51,9 +51,18 @@ def validated_settings(current, values, microphone):
     result['listen_on_start'] = bool(values.get('listen_on_start', current.get('listen_on_start', False)))
     if 'voice_name' in values:
         result['voice_name'] = values['voice_name']
-    if 'show_pill' in values:
-        result['show_pill'] = bool(values['show_pill'])
+    for key in ['show_pill', 'pill_only', 'pill_roam']:
+        if key in values:
+            result[key] = bool(values[key])
+    if 'wake_on_start' in values:
+        on = current.get('wake_effect', 'start') if current.get('wake_effect', 'start') != 'off' else 'start'
+        result['wake_effect'] = on if values['wake_on_start'] else 'off'
     return result
+
+
+def pill_only(config):
+    """On a Mac, Voice Desk opens as just the capsule unless that is turned off."""
+    return MAC and config.get('show_pill', True) and config.get('pill_only', True)
 
 
 def plain_error(text):
@@ -89,7 +98,7 @@ class Dashboard:
         self.spotify_devices = []
         self.shown_pending = None
         self.banner = None
-        self.pill, self.outcome = None, None
+        self.pill, self.outcome, self.was_awake = None, None, False
         self.ask_context = ''
         self.theme = Theme(self.root)
         px = self.px = self.theme.px
@@ -124,6 +133,9 @@ class Dashboard:
         self.draw_meter()
         if MAC:
             self.root.after(300, self.draw_pill)
+            self.root.createcommand('::tk::mac::ReopenApplication', self.open_window)  # Clicking Voice Desk in the Dock.
+            if pill_only(app.config):
+                self.root.withdraw()  # Just the capsule. Its menu opens this window.
 
     # ---- building blocks -------------------------------------------------
 
@@ -526,9 +538,15 @@ class Dashboard:
         ttk.Checkbutton(card, text='Start listening for the wake phrase when Voice Desk opens', variable=self.vars['listen_on_start']).grid(
             row=6, column=0, columnspan=3, sticky='w', pady=(px(6), 0))
         if MAC:
-            self.vars['show_pill'] = tk.BooleanVar(value=app.config.get('show_pill', True))
-            ttk.Checkbutton(card, text='Show the pill at the top right of the screen', variable=self.vars['show_pill']).grid(
-                row=7, column=0, columnspan=3, sticky='w', pady=(px(6), 0))
+            for row, (key, default, text) in enumerate([
+                    ('show_pill', True, 'Show Leo’s capsule at the top of the screen'),
+                    ('pill_only', True, 'Open as just the capsule (this window opens from its menu)'),
+                    ('pill_roam', True, 'Let the capsule wander along the top while it waits'),
+                    ('wake_on_start', True, 'Play the wake-up wave across the screen when Voice Desk starts')], start=7):
+                value = app.config.get('wake_effect', 'start') != 'off' if key == 'wake_on_start' else app.config.get(key, default)
+                self.vars[key] = tk.BooleanVar(value=value)
+                ttk.Checkbutton(card, text=text.replace('Leo', self.wake()), variable=self.vars[key]).grid(
+                    row=row, column=0, columnspan=3, sticky='w', pady=(px(6), 0))
 
         card = self.settings_card(body, 'Answering')
         app.model_name = tk.StringVar(value=app.config.get('ollama_model', ''))
@@ -857,7 +875,7 @@ class Dashboard:
         if app.voice.model is None:
             return 'loading', 'Voice Desk', 'Getting ready…'
         if app.offer and time.monotonic() - app.offer_time < 90:
-            return 'waiting', app.offer_words, f'Say “{self.wake()}, yes” or “{self.wake()}, no”'
+            return 'asking', app.offer_words, f'Say “{self.wake()}, yes” or “{self.wake()}, no”'
         return 'waiting', f'Say “{self.wake()}”', 'Then your command'
 
     def draw_pill(self):
@@ -870,9 +888,16 @@ class Dashboard:
             if self.app.config.get('show_pill', True):
                 if not self.pill:
                     import mac_pill
-                    self.pill = mac_pill.Pill()
-                self.pill.show(*self.pill_state())
+                    self.pill = mac_pill.Pill(on_click=self.pill_clicked, menu=self.pill_menu, roam=self.app.config.get('pill_roam', True))
+                    if self.app.config.get('wake_effect', 'start') in ('start', 'every'):
+                        self.play_wake()
+                state = self.pill_state()
+                if state[0] == 'awake' and not self.was_awake and self.app.config.get('wake_effect', 'start') == 'every':
+                    self.play_wake()
+                self.was_awake = state[0] == 'awake'
+                self.pill.show(*state)
                 self.pill.level(self.app.voice.level)
+                self.pill.tick()
             elif self.pill:
                 self.pill.close()
                 self.pill = None
@@ -880,6 +905,41 @@ class Dashboard:
             self.app.report(f'The pill on screen stopped: {exc}')
             return
         self.root.after(100, self.draw_pill)
+
+    def play_wake(self):
+        try:
+            import mac_wake
+            mac_wake.play(self.pill.capsule_on_screen() if self.pill else None)
+            if self.pill:
+                for arrival in mac_wake.ARRIVALS:  # The capsule takes in the light as it arrives.
+                    self.root.after(int(arrival * 1000), self.pill.flash)
+            self.root.after(int((mac_wake.SECONDS + 0.8) * 1000), mac_wake.finish_all)
+        except Exception as exc:  # Only for show.
+            self.app.report(f'The wake-up effect didn’t play: {exc}')
+
+    def pill_clicked(self):
+        """A click on the capsule: start listening, or, when it already is, listen for a command now, as if you said its name."""
+        if self.app.voice_stop.is_set():
+            self.app.toggle_handsfree()
+        else:
+            self.app.summon()
+
+    def pill_menu(self):
+        listening = not self.app.voice_stop.is_set()
+        talk_now = [(f'Talk to {self.wake()} now', self.pill_clicked)] if listening else []
+        return talk_now + [('Stop listening' if listening else 'Start listening', self.app.toggle_handsfree),
+                None,
+                ('Open Voice Desk', self.open_window),
+                ('Settings…', lambda: self.open_window('Settings')),
+                None,
+                ('Quit Voice Desk', self.app.quit)]
+
+    def open_window(self, page=None):
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+        if page in self.pages:
+            self.show_page(page)
 
     def sync_state(self):
         app = self.app

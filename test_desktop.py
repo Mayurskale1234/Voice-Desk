@@ -246,7 +246,7 @@ class MacDesktopTests(unittest.TestCase):
         with self.mac(), patch('mac_desktop.subprocess.run') as run:
             run.return_value.returncode = 0
             Desktop({}).execute(Command('shutdown'), confirmed=True)
-            self.assertEqual(run.call_args.args[0], ['osascript', '-e', 'tell application "System Events" to shut down'])
+            self.assertEqual(run.call_args.args[0], ['osascript', '-e', 'tell application "loginwindow" to «event aevtrsdn»'])
         with self.mac(), self.assertRaisesRegex(ValueError, 'confirmation'):
             Desktop({}).execute(Command('restart'))
 

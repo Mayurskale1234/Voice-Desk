@@ -5,6 +5,7 @@ clicked by position. Anything that could send, buy, delete, sign in or similar w
 the AI makes. Password boxes are never read, and password managers and terminals are off limits.
 """
 import json
+import os
 import re
 import time
 import agent
@@ -56,7 +57,41 @@ def allowed(pid):
     error, _ = AXUIElementCopyAttributeValue(app, 'AXMenuBar', None)
     if error == -25211:
         raise ValueError(f'I can’t do that in {name} yet.')  # macOS needs Terminal allowed for this app, under Accessibility.
+    show_contents(app, pid)
     return app
+
+
+# Browsers that keep their pages from Accessibility until a screen reader asks for them.
+BROWSERS = {'com.google.Chrome', 'com.google.Chrome.beta', 'com.google.Chrome.canary', 'org.chromium.Chromium', 'com.microsoft.edgemac',
+            'com.brave.Browser', 'company.thebrowser.Browser', 'com.operasoftware.Opera', 'com.vivaldi.Vivaldi', 'org.mozilla.firefox',
+            'app.zen-browser.zen', 'org.mozilla.firefoxdeveloperedition'}
+_asked = set()  # Apps already asked, by process id.
+
+
+def needs_asking(pid):
+    """Chrome, Firefox, Zen and apps built on them (Electron) show only their menus until asked. Safari and Mac apps don't need it."""
+    if ms.bundle(pid) in BROWSERS:
+        return True
+    app = mac.running(pid)
+    place = str(app.bundleURL().path()) if app and app.bundleURL() else ''
+    return bool(place) and any(os.path.isdir(f'{place}/Contents/Frameworks/{kit}.framework')
+                               for kit in ('Electron Framework', 'Chromium Embedded Framework'))
+
+
+def show_contents(app, pid):
+    """Ask the app to show its page to Accessibility, as VoiceOver does, so its links, text and boxes can be used."""
+    if pid in _asked or not needs_asking(pid):
+        return
+    _asked.add(pid)
+    from ApplicationServices import AXUIElementSetAttributeValue
+    for flag in ('AXEnhancedUserInterface', 'AXManualAccessibility'):  # Firefox and Chrome take the first, Electron the second.
+        AXUIElementSetAttributeValue(app, flag, True)
+    window = ms.attribute(app, 'AXFocusedWindow')
+    deadline = time.monotonic() + 3
+    while window is not None and time.monotonic() < deadline:  # The page is built for Accessibility a moment later.
+        if any(role == 'AXWebArea' for role, _ in walk(window, 0.3, 400)):
+            return
+        time.sleep(0.25)
 
 
 def label(element):
@@ -343,7 +378,7 @@ def run(value, pid):
         from ApplicationServices import AXUIElementSetAttributeValue, AXUIElementPerformAction
         box = next((e for role, e in walk(window_of(app)) if ms.attribute(e, 'AXSubrole') == 'AXSearchField' or role in ('AXTextField', 'AXComboBox') and agent.SAFE_ENTER.search(label(e))), None)
         if box is None:
-            raise ValueError('I couldn’t find a search box in this window.')
+            raise ValueError(f'{name} can’t search like that. Say “search Google for {details}” to search the web, or “search YouTube for {details}”.')
         AXUIElementSetAttributeValue(box, 'AXFocused', True)
         if AXUIElementSetAttributeValue(box, 'AXValue', details):
             raise ValueError('That search box didn’t take the words.')
