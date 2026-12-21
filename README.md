@@ -1,6 +1,6 @@
 # Voice Desk
 
-A voice assistant for Windows 10/11 and macOS. You say "Assistant, …" and your laptop does it: open apps and folders, type what you say, press keys, scroll, click, control windows and music, search Google/YouTube/Spotify, and set spoken reminders.
+A voice assistant for Windows 10/11 and macOS. You say "Leo, …" and your laptop does it: open apps and folders, type what you say, press keys, scroll, click, control windows and music, search Google/YouTube/Spotify, and set spoken reminders.
 
 Speech recognition (Whisper) and command understanding (Ollama) both run on your own computer, and no audio is saved or uploaded. Only the Google, YouTube and Spotify commands and [screen control](#let-it-use-the-screen) use the internet, and you can switch those off.
 
@@ -47,9 +47,9 @@ You can also double-click **`Start_Assistant.pyw`** to open it without a command
 
 **5. Try it.** Click **Test voice** (Settings page), then **Start hands-free** and say:
 
-> Assistant, open Notepad
-> Assistant, type Hello, this is my voice project.
-> Assistant, stop listening
+> Leo, open Notepad
+> Leo, type Hello, this is my voice project.
+> Leo, stop listening
 
 The [UI_GUIDE.md](UI_GUIDE.md) file walks through the dashboard on first run. To play Spotify songs directly, see [SPOTIFY_SETUP.md](SPOTIFY_SETUP.md) (needs Spotify Premium).
 
@@ -61,12 +61,17 @@ macOS asks for two permissions, for the app you start Voice Desk from (Terminal,
 
 - **Microphone:** asked the first time you record. Allow it.
 - **Accessibility:** needed to type, click, press keys and move windows. Add the app in **System Settings → Privacy & Security → Accessibility**, then quit and reopen it. `python3 check_setup.py` tells you if this is still missing.
+  - Newer macOS versions call this **System & App Protection Override** and ask which apps it may control. Pick **Choose Apps** and add the ones you want written in, such as Notes. Don't pick the full override: it opens up your messages, photos and browsing too. With chosen apps only, writing works, but typing, clicking, shortcuts and volume keys don't.
 
 Commands work the same, with Mac equivalents: "open Notepad" opens TextEdit, "open File Explorer" opens Finder, and "open Paint" opens Preview. You can also say "open Safari", "open Finder" or "open TextEdit". Shortcuts use ⌘ (copy is ⌘C, back is ⌘[). Minimize, maximize, snap left/right and close window act on the front window directly. "Show desktop" hides other apps, and "lock computer" uses Control-⌘-Q. "Cancel shutdown" only exists on Windows. Shut down and restart go through the normal macOS request, so apps can still ask you to save.
 
+With a note open in Notes, say "write an essay on AI" and the words appear at the cursor as they are written. "Open Notes and write an essay on AI" starts a new note straight away. You can use other apps meanwhile; if you type in that note or open another one, it stops, and "type the rest" carries on. Screen control, changing files, and opening or closing apps and files by any name are Windows only for now.
+
 ## What you can say
 
-Start every command with **"Assistant,"** in hands-free mode. Say one command at a time, then pause. "Hey Assistant" works too, and so does pausing after "Assistant".
+Start every command with **"Leo,"** in hands-free mode. Say one command at a time, then pause. "Hey Leo" works too, and so does pausing after "Leo". Voice Desk starts listening for it when it opens (turn that off in Settings, or with `listen_on_start`), and keeps listening while it works: "Leo, stop" interrupts writing. What it hears is checked for the word on this computer, and dropped if it isn't a command. Commands build on the last one: after "open notes", "write an essay on AI" goes into Notes. On a Mac, a pill at the top right of the screen shows what it is doing: blue is waiting, amber is listening to you, purple is working, green is done, red went wrong (`show_pill`). It also answers out loud, and you can ask it questions or chat; say "Leo" to interrupt it. Voices ending in "(online)" come from [Sarvam](https://www.sarvam.ai): the words it speaks are sent there, never your own voice. They need a key, kept in the Keychain: `security add-generic-password -a VoiceDesk -s "Voice Desk Sarvam" -w` asks for it.
+
+**Apple Notes (Mac):** "new note called shopping list", "open note shopping list", "delete the last paragraph", "remove the word very", "replace cat with dog", "make the title bold", "make a checklist", "undo", "clear the note", "delete this note", "close notes". Clearing or deleting a whole note asks first. The Commands page has more; `mac_notes.py` has them all.
 
 | Area | Example phrases |
 |---|---|
@@ -91,25 +96,26 @@ Start every command with **"Assistant,"** in hands-free mode. Say one command at
 | Confirm | confirm action · cancel action |
 | Power | lock computer · restart computer · shut down computer *(asks for confirmation first)* |
 
-Closing windows, lock, restart and shut down only run after you say **"Assistant, confirm action"** within 45 seconds. Moving the mouse to the top-left corner of the screen stops any further mouse/keyboard actions (the PyAutoGUI fail-safe).
+Closing windows, lock, restart and shut down only run after you say **"Leo, confirm action"** within 45 seconds. Moving the mouse to the top-left corner of the screen stops any further mouse/keyboard actions (the PyAutoGUI fail-safe).
 
 ## Let it write for you
 
-Say “Assistant, write an essay on AI”. The AI on this laptop writes the text, so nothing is sent online, and Voice Desk puts it where your cursor is. If the cursor isn't in a text box, it uses an empty Notepad page. You can give a length or tone: “write a funny 100 word story about a cat”.
+Say “Leo, write an essay on AI”. The AI on this laptop writes the text, so nothing is sent online, and Voice Desk puts it where your cursor is. If the cursor isn't in a text box, it uses an empty Notepad page (on a Mac, a new note in Notes). You can give a length or tone: “write a funny 100 word story about a cat”.
 
+- The words appear in the Voice Desk window as they are written. **Stop** ends it early, and **Copy text** copies it. On a Mac without Accessibility permission the text stays in the window for you to copy.
 - Words that aren't a request are typed as you say them: “type Hello, Sam”.
 - It never sends, posts or saves the text. Read it first: a small AI can get facts wrong.
-- Press Esc to stop typing, then say “Assistant, type the rest”. If you switch windows while it is writing, click where you want the text and say “Assistant, type it”.
-- Text goes in by pasting, because some apps (such as Notepad) garble letters typed one by one. Whatever you had copied is put back afterwards.
+- Press Esc to stop typing, then say “Leo, type the rest”. If you switch windows while it is writing, click where you want the text and say “Leo, type it”.
+- On Windows, and in Mac apps that don't take text live, it goes in by pasting at the end, because some apps (such as Notepad) garble letters typed one by one. Whatever you had copied is put back afterwards.
 
 ## Let it use the screen
 
-Say “Assistant, take control and search Google for whales”. Voice Desk looks at the window in front, does one step with the real mouse and keyboard, looks again, and carries on until the task is done. A request with two parts, such as “open Notepad and type hello”, is offered the same way and waits for your yes.
+Say “Leo, take control and search Google for whales”. Voice Desk looks at the window in front, does one step with the real mouse and keyboard, looks again, and carries on until the task is done. A request with two parts, such as “open Notepad and type hello”, is offered the same way and waits for your yes.
 
 - **It needs Claude.** Claude chooses each step. Add your own key under Settings → Controlling the screen; you pay Anthropic per use. The key is kept in Windows Credential Manager.
 - **What is sent:** your task, the steps so far, and the names, text and typed contents of the controls in the window in front. No pictures and no sound. Password boxes are never read.
 - **Which apps:** all of them, except Claude and Voice Desk itself. Terminals, password managers, Windows Security and similar apps need your yes before they are read, and again before every click, key or text in them.
-- **To stop it:** press Esc, move the mouse, or say “Assistant, stop”. A banner stays at the top while it works.
+- **To stop it:** press Esc, move the mouse, or say “Leo, stop”. A banner stays at the top while it works.
 - **It asks first** before steps that look like sending, buying, deleting, signing in, accepting or installing, and before opening websites you didn't mention. This goes by the words on the button, so watch it when a task matters.
 - It stops after 30 steps or 5 minutes. Some apps and games don't tell Windows what is on screen, and it can't use those.
 
@@ -120,12 +126,13 @@ Voice-Desk/
 ├── Start_Assistant.pyw        double-click launcher on Windows (no command window)
 ├── Start_Assistant.command    double-click launcher on macOS
 ├── app.py                     entry point: voice session, command flow, confirmations, grid overlay
-├── dashboard.py               the window: Assistant, Reminders, Commands, Activity, Settings pages
+├── dashboard.py               the window: Leo, Reminders, Commands, Activity, Settings pages
 ├── theme.py                   colours, fonts and rounded widget styles for the window
 ├── voice.py                   microphone recording, silence detection, offline Whisper transcription
 ├── desktop.py                 exact phrases → commands, and the Windows keyboard/mouse/window actions
 ├── computer.py                finds and opens any app, file, folder, window or settings page by name
 ├── agent.py                   whole tasks on screen: look, choose a step, check it, do it, look again
+├── mac_screen.py              the macOS side of writing: the text box with the cursor, pasting, new notes
 ├── screen.py                  reads the controls in a window; real mouse and typing
 ├── writer.py                  writes text with the local AI and types it where the cursor is
 ├── claude_online.py           asks Claude for the next step; keeps the key in Windows Credential Manager
@@ -151,7 +158,7 @@ Voice-Desk/
 ```
 record()           microphone → audio until you pause                       (voice.py)
 transcribe()       audio → text with offline Whisper                        (voice.py)
-wake_command()     keep it only if it starts with "Assistant"               (desktop.py)
+wake_command()     keep it only if it starts with "Leo"               (desktop.py)
 fast_command()     exact phrase? → command straight away, no AI needed      (desktop.py, online.py)
 parse_command()    otherwise → local Ollama turns the wording into a command (core.py)
 handle_control()   confirm if risky, then run it on the window you were in  (app.py → desktop.py)
@@ -163,7 +170,7 @@ Typed commands and the **Record voice** button enter at `process_text()` in `app
 
 | Concept | File |
 |---|---|
-| Wake phrase "Assistant" | `desktop.py` → `wake_command` |
+| Wake phrase "Leo" | `desktop.py` → `wake_command` |
 | Recording until you stop talking | `voice.py` → `Voice.record` |
 | Offline speech-to-text | `voice.py` → `Voice.transcribe` |
 | Fast exact-phrase commands | `desktop.py` → `fast_command`, `validate` |
@@ -188,7 +195,7 @@ Students rebuild the app from an empty folder in 12 steps. Each step has a lesso
 | [01 Talk back](learn/steps/01-talk-back/LESSON.md) | Type a sentence, the laptop says it | The GUI event loop; text-to-speech |
 | [02 Listen](learn/steps/02-listen/LESSON.md) | Record until you stop talking | Sound is numbers; loudness, thresholds |
 | [03 Speech to text](learn/steps/03-speech-to-text/LESSON.md) | Your words appear on screen | How a speech model works; offline AI |
-| [04 Wake word](learn/steps/04-wake-word/LESSON.md) | Hands-free, only reacts to "Assistant, …" | Threads; anchored pattern matching |
+| [04 Wake word](learn/steps/04-wake-word/LESSON.md) | Hands-free, only reacts to "Leo, …" | Threads; anchored pattern matching |
 | [05 Exact commands](learn/steps/05-exact-commands/LESSON.md) | Copy, new tab, volume up, type … | Allow-lists and validation |
 | [06 The right window](learn/steps/06-right-window/LESSON.md) | Commands land in the app you meant | Focus; refuse rather than guess |
 | [07 Local AI](learn/steps/07-local-ai/LESSON.md) | Free wording understood by Ollama | An LLM as a classifier; never trust its output |
@@ -208,7 +215,8 @@ Change settings on the dashboard's **Settings** page, or close the app and edit 
 | `whisper_model` | speech model: `base.en` (fast) or `small.en` (more accurate, rerun `download_voice_model.py`) |
 | `microphone_device` | input device number from `python -m sounddevice`, or `null` for default |
 | `voice_threshold` | lower (e.g. `0.006`) if a quiet voice isn't picked up; raise it in a noisy room |
-| `wake_phrase` | the word that starts every command (default `assistant`) |
+| `wake_phrase` | the word that starts every command (default `leo`) |
+| `listen_on_start` | start listening for the wake phrase when the app opens |
 | `allow_web`, `allow_youtube`, `allow_spotify` | set to `false` to keep it fully offline |
 | `allow_screen_control` | set to `false` to turn off screen control |
 | `control_model` | Claude model for screen control (default `claude-opus-5-5`) |
@@ -234,7 +242,7 @@ The tests cover command checks, reminders, confirmations and the app flow, with 
 - **Missing voice model:** run `python download_voice_model.py` once with internet.
 - **No microphone:** allow desktop apps to use the microphone in Windows Settings → Privacy (on a Mac: System Settings → Privacy & Security → Microphone). Run `python -m sounddevice` and put your device number in `microphone_device`.
 - **Wrong words heard:** use a headset or a quieter room, or switch `whisper_model` to `small.en`.
-- **Hands-free misses commands:** start with "Assistant", pause after the command, and wait for the reply before the next one.
+- **Hands-free misses commands:** start with "Leo", pause after the command, and wait for the reply before the next one.
 - **Input goes to the wrong window:** click the app you want first, then speak.
 - **Mac: nothing gets typed or clicked:** give Accessibility permission (see [On a Mac](#on-a-mac)) and restart the Terminal or editor you started it from.
 - **Phrase not understood:** use the exact phrases from the table above. The transcript appears on the Activity page.

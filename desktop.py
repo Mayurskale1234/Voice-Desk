@@ -16,6 +16,10 @@ from online import ONLINE_ACTIONS, QUERY_ACTIONS, parse_online, run_online
 from screen import put_text
 from writer import writing_request
 import mac_desktop as mac
+import mac_apps
+import mac_notes
+import mac_screen
+import mac_window
 
 SHORTCUTS = {
     'copy': ('ctrl', 'c'), 'paste': ('ctrl', 'v'), 'cut': ('ctrl', 'x'),
@@ -36,21 +40,29 @@ KEYS = {'enter': 'enter', 'escape': 'esc', 'tab': 'tab', 'backspace': 'backspace
         'volume_up': 'volumeup', 'volume_down': 'volumedown', 'mute': 'volumemute',
         'play_pause': 'playpause', 'next_track': 'nexttrack', 'previous_track': 'prevtrack'}
 UI_ACTIONS = {'show_grid', 'hide_grid', 'grid', 'confirm_action', 'cancel_action',
-              'save_reminder', 'stop_listening', 'show_assistant'}
+              'save_reminder', 'stop_listening', 'show_assistant', 'quit_assistant'}
 # These take a name, which is matched against what is on this computer (see computer.py).
 NAMED_ACTIONS = {'open_item', 'open_file', 'open_folder', 'find_item', 'switch_to', 'close_app'}
 COMPUTER_ACTIONS = NAMED_ACTIONS | {'settings_page', 'brightness_up', 'brightness_down', 'screenshot'}
 # These change files. The value is 'file, folder or any|name|new name or place'. They only ever come
 # from the user's own words, never from the AI, and are prepared and confirmed in file_changes.py.
 FILE_ACTIONS = {'rename_item', 'move_item', 'delete_item'}
-# 'compose or type|in Notepad|what is left to do|request'. Written and typed in writer.py.
+# 'compose or type|notepad or notes|what is left to do|request'. Written and typed in writer.py.
 WRITING = {'write', 'type_draft'}
+# Apple Notes on a Mac: 'action|details'. Only from the user's own words. 'note_remove' clears or deletes a
+# whole note, so it is prepared and confirmed first. See mac_notes.py.
+NOTE_ACTIONS = {'note_edit', 'note_remove'}
+# The window in front on a Mac: 'action|details', only from the user's own words. See mac_window.py.
+WINDOW = {'window_do'}
 CONTROL = 'control_screen'  # A whole task, carried out step by step in agent.py.
-GLOBAL_ACTIONS = {'volume_up', 'volume_down', 'mute', 'play_pause', 'next_track',
+# 'play_song' is a song by name: app.py decides whether it is for Apple Music or YouTube. 'music_play' plays from the Music library.
+SONGS = {'play_song', 'music_play', 'pause_music', 'resume_music'}
+GLOBAL_ACTIONS = SONGS | {'volume_up', 'volume_down', 'mute', 'play_pause', 'next_track',
                   'previous_track', 'open_app', 'website', 'web_search',
                   'lock', 'shutdown', 'restart', 'cancel_shutdown'} | ONLINE_ACTIONS | COMPUTER_ACTIONS
+POINTER = {'click', 'double_click', 'right_click', 'scroll_up', 'scroll_down', 'mouse_up', 'mouse_down', 'mouse_left', 'mouse_right'}
 CONFIRM_ACTIONS = {'close_app', 'close_window', 'close_tab', 'lock', 'shutdown', 'restart'}
-NAMES = set(SHORTCUTS) | set(KEYS) | UI_ACTIONS | GLOBAL_ACTIONS | FILE_ACTIONS | WRITING | {CONTROL} | {
+NAMES = SONGS | set(SHORTCUTS) | set(KEYS) | UI_ACTIONS | GLOBAL_ACTIONS | FILE_ACTIONS | WRITING | NOTE_ACTIONS | WINDOW | {CONTROL} | {
     'type', 'click', 'double_click', 'right_click', 'scroll_up', 'scroll_down',
     'mouse_up', 'mouse_down', 'mouse_left', 'mouse_right'}
 APP_EXES = {'notepad': 'notepad.exe', 'calculator': 'calc.exe', 'explorer': 'explorer.exe',
@@ -66,14 +78,16 @@ ALIASES = {
     'reopen tab': 'reopen_tab', 'next tab': 'next_tab', 'previous tab': 'previous_tab',
     'address bar': 'address_bar', 'go back': 'back', 'go forward': 'forward',
     'select all': 'select_all', 'double click': 'double_click', 'right click': 'right_click',
-    'scroll up': 'scroll_up', 'scroll down': 'scroll_down',
+'scroll': 'scroll_down', 'scroll up': 'scroll_up', 'next song': 'next_track', 'skip': 'next_track', 'skip song': 'next_track', 'previous song': 'previous_track', 'scroll down': 'scroll_down',
     'volume up': 'volume_up', 'volume down': 'volume_down', 'mute volume': 'mute',
-    'pause music': 'play_pause', 'resume music': 'play_pause', 'play pause': 'play_pause',
+    'pause music': 'pause_music', 'pause': 'pause_music', 'pause the music': 'pause_music', 'pause the song': 'pause_music', 'pause this song': 'pause_music', 'pause it': 'pause_music',
+    'stop the music': 'pause_music', 'stop music': 'pause_music', 'stop the song': 'pause_music', 'stop this song': 'pause_music', 'stop the song please': 'pause_music', 'stop playing': 'pause_music',
+    'resume music': 'resume_music', 'resume': 'resume_music', 'resume the music': 'resume_music', 'resume the song': 'resume_music', 'continue the song': 'resume_music', 'continue the music': 'resume_music', 'play pause': 'play_pause',
     'next track': 'next_track', 'previous track': 'previous_track',
     'show grid': 'show_grid', 'hide grid': 'hide_grid',
     'confirm action': 'confirm_action', 'cancel action': 'cancel_action',
     'save reminder': 'save_reminder', 'stop listening': 'stop_listening',
-    'show assistant': 'show_assistant', 'lock computer': 'lock',
+    'show assistant': 'show_assistant', 'show leo': 'show_assistant', 'lock computer': 'lock',
     'shut down computer': 'shutdown', 'shutdown computer': 'shutdown',
     'restart computer': 'restart', 'cancel shutdown': 'cancel_shutdown',
     'louder': 'volume_up', 'make it louder': 'volume_up', 'turn it up': 'volume_up',
@@ -91,7 +105,7 @@ APP_ALIASES = {'file explorer': 'explorer', 'vs code': 'vscode', 'visual studio 
                'microsoft word': 'word', 'microsoft excel': 'excel',
                'power point': 'powerpoint', 'spotify app': 'spotify',
                'textedit': 'notepad', 'finder': 'explorer'}
-MISHEARD = {'crow': 'Chrome', 'crew': 'Chrome', 'crome': 'Chrome', 'krome': 'Chrome', 'chrom': 'Chrome',
+MISHEARD = {'apple notes': 'notes', 'apple note': 'notes', 'crow': 'Chrome', 'crew': 'Chrome', 'crome': 'Chrome', 'krome': 'Chrome', 'chrom': 'Chrome',
             'spatifia': 'Spotify', 'spotifi': 'Spotify', 'spotty fly': 'Spotify', 'what\'s app': 'WhatsApp',
             'whats app': 'WhatsApp', 'note pad': 'Notepad', 'calculate her': 'Calculator', 'power point': 'PowerPoint'}
 WORDS = dict(zip('one two three four five six seven eight nine ten'.split(), range(1, 11)))
@@ -118,8 +132,14 @@ def validate(command):
         if not re.search(r'[^\W_]', command.value) or len(command.value) > 120 or any(ord(c) < 32 for c in command.value):
             raise ValueError('Say the name of an app, file or folder.')
     elif command.name == 'write':
-        if not re.fullmatch(r'(?:compose|type)\|(?:notepad|)\|[a-z]*\|[^\x00-\x1f]{2,}', command.value):
+        if not re.fullmatch(r'(?:compose|type)\|(?:notepad|notes|)\|[a-z]*\|[^\x00-\x1f]{2,}', command.value):
             raise ValueError('Say what to write, such as “write an essay on AI”.')
+    elif command.name in WINDOW:
+        if not re.fullmatch(r'(?:look|read|apps|(?:search|click|hide)\|[^|]{1,80})', command.value) or not command.value.isprintable():
+            raise ValueError('Say what to click, such as “click New Message”.')
+    elif command.name in NOTE_ACTIONS:
+        if not re.fullmatch(r'(?:note|clear)\|[^|]*' if command.name == 'note_remove' else r'[a-z_]+(?:\|[^|]*){0,4}', command.value) or not command.value.isprintable():
+            raise ValueError('Say what to do in Notes, such as “delete the last paragraph”.')
     elif command.name == CONTROL:
         if len(command.value.split()) < 2:
             raise ValueError('Say what to do, such as “take control and search Google for whales”.')
@@ -135,6 +155,9 @@ def validate(command):
         if command.name == 'website' and not re.fullmatch(
                 r'(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}', command.value):
             raise ValueError('Say a domain such as wikipedia.org, without a path or URL scheme.')
+    elif command.name in SONGS:
+        if len(command.value) > 120 or any(ord(c) < 32 for c in command.value) or command.name == 'play_song' and not command.value.strip():
+            raise ValueError('Say the name of a song.')
     elif command.name == 'grid':
         if command.value not in list('123456789'):
             raise ValueError('Grid numbers are 1 to 9.')
@@ -239,6 +262,8 @@ def named_command(text):
             value = MISHEARD.get(value.lower(), value)
             if name == 'open_item':
                 value = re.sub(r'\s+(?:app|application|program)$', '', value, flags=re.I)  # "open the calculator app"
+                if value.lower() == 'notes':
+                    return Command('open_app', 'notes')
             if name in ['switch_to', 'close_app']:
                 value = re.sub(r'(?<!this)(?<!that)(?<!last)(?<!current)\s+(?:app|window)$', '', value, flags=re.I)
             return validate(Command(name, value))
@@ -250,6 +275,12 @@ TAKE_CONTROL = re.compile(
     r'(?:,| and| to)+ |do this(?: task)?(?: for me)?[:,] ?|on (?:the|my) screen,? )', re.I)
 
 
+# The whole computer, never an app: "shut down Notes" is left to close_app. Both always ask first.
+MACHINE = r'(?: (?:down|off))?(?: (?:the|my|this) (?:mac|macbook|computer|laptop|pc|system|machine))?(?: (?:down|off))?(?: now)?'
+POWER = re.compile(r'(?P<again>restart|reboot)' + r'(?: (?:the|my|this) (?:mac|macbook|computer|laptop|pc|system|machine))?(?: now)?|(?:shut ?down|power off|power down|(?:shut|turn|switch|power)(?= (?:the|my|this)\b.* (?:down|off)\b|(?: (?:down|off)) (?:the|my|this)\b)' + MACHINE + r')(?: (?:the|my|this) (?:mac|macbook|computer|laptop|pc|system|machine))?(?: now)?')
+QUIT_ME = re.compile(r'(?:(?:close|quit|exit|shut|shut down|turn off|switch off) (?:yourself|voice ?desk|leo|the assistant)(?: (?:down|off))?|(?:turn|switch) (?:yourself|leo) off|go away)')
+
+
 def exact_command(text):
     """Exact control phrases bypass Ollama; literal dictation is never rewritten by it."""
     raw = text.strip()
@@ -259,10 +290,21 @@ def exact_command(text):
     lower = raw.lower().rstrip('.!?').strip()
     if lower in {'type it', 'type it here', 'write it here', 'type the rest', 'carry on typing', 'continue typing'}:
         return Command('type_draft')
+    power = POWER.fullmatch(lower)
+    if power:
+        return Command('restart' if power['again'] else 'shutdown')
+    if QUIT_ME.fullmatch(lower):
+        return Command('quit_assistant')
+    in_window = mac_window.parse(raw) if sys.platform == 'darwin' and lower not in ALIASES and lower[6:].replace(' ', '_') not in KEYS else None
+    if in_window:
+        return validate(Command('window_do', in_window))
+    in_notes = mac_notes.parse(raw) if sys.platform == 'darwin' else None
+    if in_notes:
+        return validate(Command(*in_notes))
     writing = writing_request(raw)
     if writing and (writing[0] == 'compose' or writing[2]):
-        mode, words, in_notepad, unfinished = writing
-        return validate(Command('write', '|'.join([mode, 'notepad' if in_notepad else '', unfinished, words])))
+        mode, words, page, unfinished = writing
+        return validate(Command('write', '|'.join([mode, page, unfinished, words])))
     if writing:
         return validate(Command('type', writing[1]))
     if lower.startswith('type '):
@@ -273,7 +315,7 @@ def exact_command(text):
     if lower in ALIASES:
         return Command(ALIASES[lower])
     simple = lower.replace(' ', '_')
-    if simple in NAMES - ({'type', 'open_app', 'website', 'grid'} | NAMED_ACTIONS | FILE_ACTIONS | WRITING | {CONTROL} | QUERY_ACTIONS):
+    if simple in NAMES - ({'type', 'open_app', 'website', 'grid'} | NAMED_ACTIONS | FILE_ACTIONS | WRITING | NOTE_ACTIONS | WINDOW | {CONTROL} | QUERY_ACTIONS):
         return Command(simple)
     if lower.startswith('press '):
         key = lower[6:].replace(' ', '_')
@@ -294,10 +336,22 @@ def exact_command(text):
     return None
 
 
+def wake_pattern(wake):
+    """The wake phrase as a pattern, with the other ways speech recognition writes the same sound."""
+    return {'assistant': 'assistan(?:t|ce)', 'leo': '(?:leo|lio|leeo|leel|hellio|paleo|assistan(?:t|ce))'}.get(wake.lower(), re.escape(wake))
+
+
 def wake_command(text, wake='assistant'):
-    # Require the wake phrase at the start, not somewhere in TV audio or dictation.
-    match = re.match(r'^\s*(?:(?:hey|hi|hello|ok|okay)[\s,]+)?' + re.escape(wake) + r'\b[\s,.:;!?-]*(.*)$', text, re.I)
-    return match[1].strip() if match else None
+    # Require the wake phrase at the start, not somewhere in TV audio or dictation. One short word before it is fine:
+    # people say "um, assistant", which speech recognition also writes as "arm, assistant" or "I'm assistant".
+    said = wake_pattern(wake)
+    start = r"^\s*(?:(?:hey|hi|hello|ok|okay|um+|uh+|so|now|yes|please|i'm)[\s,.!]+|[\w']+[,.!?]\s+){0,2}"
+    match = re.match(start + said + r'\b[\s,.:;!?-]*(.*)$', text, re.I) \
+        or re.match(r'^.*?[.!?]\s+' + said + r'(?:[,.:;!?]+\s*(.*))?$', text, re.I)  # Straight after another sentence.
+    if not match:
+        return None
+    command = (match[1] or '').strip()
+    return wake_command(command, wake) if re.match(said + r'\b', command, re.I) else command
 
 
 def hear(text, wake='assistant', awake=False):
@@ -311,7 +365,30 @@ def hear(text, wake='assistant', awake=False):
         return 'run', command
     if command == '':
         return 'awake', text
-    return ('run', text) if awake and text else ('ignored', text)
+    if awake and text:
+        return 'run', text
+    called = called_later(text, wake)
+    return ('run', called) if called else ('ignored', text)
+
+
+NOT_CALLING = set('the a an my your our their his her this that some any no new personal virtual ai voice teaching shop sales medical google'.split())
+
+
+def called_later(text, wake='assistant'):
+    """The command after a wake phrase in the middle of other talk, such as when people are chatting nearby.
+
+    Only for something that is clearly a command, because "my assistant opened it" is just conversation.
+    """
+    for match in reversed(list(re.finditer(r'\b' + re.escape(wake) + r'\b[\s,.:;!?-]*', text, re.I))):
+        before = re.findall(r"[\w']+", text[:match.start()].lower())
+        command = text[match.end():].strip()
+        if command and not (before and before[-1] in NOT_CALLING):
+            try:
+                if fast_command(command):
+                    return command
+            except ValueError:
+                pass
+    return ''
 
 
 def grid_cell(bounds, number):
@@ -419,6 +496,8 @@ class Desktop:
 
     def prepare_change(self, command, cancel_event=None, target=0):
         """Find the file or windows meant and describe what would happen, without doing it."""
+        if command.name == 'note_remove' and sys.platform == 'darwin':
+            return mac_notes.prepare(self, validate(command).value, target, cancel_event)
         if sys.platform != 'win32':
             raise ValueError('This needs Windows.')
         if command.name == 'close_app':
@@ -450,6 +529,16 @@ class Desktop:
                 raise ValueError('This change needs to be shown to you and confirmed first.')
             computer.cancelled(cancel_event)
             return file_changes.apply(command, self.known_folder)
+        if isinstance(command, mac_notes.NoteChange) or command.name == 'note_remove':
+            if not confirmed or not isinstance(command, mac_notes.NoteChange):
+                raise ValueError('This change needs to be shown to you and confirmed first.')
+            computer.cancelled(cancel_event)
+            return mac_notes.apply(self, command, cancel_event)
+        if isinstance(command, mac_apps.Ask):
+            if not confirmed:
+                raise ValueError('This action needs a pending confirmation.')
+            computer.cancelled(cancel_event)
+            return command.do()
         if isinstance(command, computer.CloseApps):
             if not confirmed:
                 raise ValueError('This action needs a pending confirmation.')
@@ -463,12 +552,47 @@ class Desktop:
             raise ValueError('This command belongs to the assistant interface.')
         if name in CONFIRM_ACTIONS and not confirmed:
             raise ValueError('This action needs a pending confirmation.')
+        if name == 'close_app' and sys.platform == 'darwin':
+            if re.fullmatch(r'(?:this|it|that|the|current)(?: (?:app|window|one))?', value, re.I):
+                value = mac.app_name(target)
+            return mac_apps.close(value)
         if name == 'close_app':
             raise ValueError('The windows to close need to be shown to you first.')
+        if name == 'play_song':
+            # Your own songs play in Apple Music; the rest are searched for there. YouTube only when it is named.
+            name = 'music_play' if sys.platform == 'darwin' else 'youtube_play'
+            command = Command(name, value)
+        if name in ('pause_music', 'resume_music') and sys.platform != 'darwin':
+            name, command = 'play_pause', Command('play_pause')
+        if name == 'music_play':
+            if sys.platform != 'darwin':
+                raise ValueError('That needs the Music app on a Mac.')
+            try:
+                return mac_apps.play_music(value)
+            except mac_apps.NotInLibrary:
+                try:
+                    return mac_apps.play_from_store(re.sub(r'\b(?:the |a )?songs?\b', '', value, flags=re.I).strip() or value)
+                except Exception:
+                    pass  # Couldn't press play, so show the search instead.
+                return mac_apps.search_store(re.sub(r'\b(?:the |a )?songs?\b', '', value, flags=re.I).strip() or value)
+        if name.startswith(('spotify_', 'open_spotify')) and name != 'spotify_devices' and sys.platform == 'darwin' and mac_apps.has_spotify():
+            return mac_apps.spotify(name, value)
         if name in ONLINE_ACTIONS:
-            return run_online(name, value, self.config, cancel_event)
+            result = run_online(name, value, self.config, cancel_event)
+            if name == 'youtube_play' and sys.platform == 'darwin' and 'first YouTube result' in result:
+                # Say it is playing only when the browser really makes sound.
+                return f'Playing {value} on YouTube.' if mac_apps.browser_playing(8) else f'I’ve opened {value} on YouTube. If it doesn’t start, click play.'
+            return result
         if sys.platform not in ('win32', 'darwin'):
             raise ValueError('Desktop controls in this version require Windows or macOS.')
+        if name == 'note_edit':
+            if sys.platform != 'darwin':
+                raise ValueError('This needs Notes on a Mac.')
+            return mac_notes.run(self, value, target, cancel_event)
+        if name in WINDOW:
+            if sys.platform != 'darwin':
+                raise ValueError('This needs a Mac.')
+            return mac_window.run(value, target)
         if name not in GLOBAL_ACTIONS and not (sys.platform == 'darwin' and name == 'show_desktop'):
             self.focus(target)
         if sys.platform == 'darwin':
@@ -507,6 +631,26 @@ class Desktop:
 
     def execute_mac(self, command, target, cancel_event=None):
         name, value = command.name, command.value
+        if name == 'open_app' and value != 'notes' and value not in self.config.get('applications', {}):
+            return mac_apps.open_app(value)
+        if name in ('open_item', 'open_file', 'open_folder'):
+            own = {app.lower(): app for app in self.config.get('applications', {})}
+            if name == 'open_item' and value.lower() in own:
+                self.open_app(own[value.lower()])
+                return f'Opened {value}.'
+            return mac_apps.open_anything(value, {'open_item': 'any', 'open_file': 'file', 'open_folder': 'folder'}[name], cancel_event)
+        if name == 'find_item':
+            found = mac_apps.files(value)
+            if not found:
+                raise ValueError(f'I couldn’t find anything called {value} in your files.')
+            subprocess.run(['open', '-R', str(found[0])], timeout=20)
+            return f'Showing {found[0].name} in Finder.'
+        if name == 'switch_to':
+            return mac_apps.switch_to(value)
+        if name == 'settings_page':
+            return mac_apps.open_settings(value)
+        if name in ('volume_up', 'volume_down', 'mute'):
+            return mac_apps.volume(name)
         if name == 'open_app':
             self.open_app(value)
         elif name == 'website':
@@ -518,14 +662,46 @@ class Desktop:
             mac.lock()
         elif name in ['shutdown', 'restart', 'cancel_shutdown']:
             mac.power(name)
+        elif name in ('pause_music', 'resume_music'):
+            return mac_apps.player(name)
         elif name in mac.MEDIA_KEYS:
+            if not mac.keys_allowed() and name != 'mute':
+                return mac_apps.player(name)
             mac.media_key(name)
         elif name in mac.WINDOW_ACTIONS:
+            if name != 'show_desktop':
+                mac_window.allowed(target)
             mac.window_action(name, target)
-        else:
-            mac.require_accessibility()
+        elif name in POINTER and not mac.keys_allowed():
+            # macOS blocks made-up mouse events, but the chosen apps can be used through Accessibility.
+            if name.startswith('mouse_'):
+                mac_window.nudge_mouse(name, int(value or 100))
+            elif name.startswith('scroll_'):
+                return mac_window.scroll(target, name[7:], int(value or 0))
+            else:
+                return mac_window.click_at(target, name)
+        elif name == 'save' and mac_screen.bundle(target) == mac_screen.PAGES['notes']:
+            return 'Notes saves everything by itself, so your work is safe.'
+        elif not self.without_keys(name, value, target):
+            mac.require_keys()
             self.pointer_and_keys(name, value, target, cancel_event, mac.MAC_SHORTCUTS)
         return self.done(name, value)
+
+    @staticmethod
+    def without_keys(name, value, target):
+        """Typing and ⌘ shortcuts through the app's own text box and menus, which works when macOS only
+        allows chosen apps. False when that isn't possible, so key presses are needed."""
+        mac_window.allowed(target)
+        if name in ('type', 'paste', 'copy', 'cut', 'select_all', 'enter', 'backspace') and mac_screen.bundle(target) == mac_screen.PAGES['notes'] and not mac_screen.writing_box(target):
+            # After opening Notes, the list has the keyboard. These words are meant for the note itself.
+            notes = mac_notes.Notes(Desktop({}))
+            notes.pid = target
+            notes.into_text()
+        if name == 'type':
+            return mac_screen.type_at_cursor(target, value)
+        if name in ('enter', 'backspace') and mac_screen.bundle(target) in mac_screen.PAGES.values():
+            return mac_screen.type_at_cursor(target, '\n' if name == 'enter' else '', back=int(name == 'backspace'))
+        return name in mac.MAC_SHORTCUTS and mac_screen.shortcut(target, mac.MAC_SHORTCUTS[name])
 
     def pointer_and_keys(self, name, value, target, cancel_event, shortcuts):
         import pyautogui as pg

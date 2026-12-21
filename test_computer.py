@@ -124,7 +124,7 @@ class CloseTests(unittest.TestCase):
         change = computer.CloseApps(tuple(self.WINDOWS[:1]))
         with self.assertRaisesRegex(ValueError, 'confirmation'):
             Desktop({}).execute(change, 0)
-        with self.assertRaisesRegex(ValueError, 'shown to you'):
+        with patch('desktop.sys.platform', 'win32'), self.assertRaisesRegex(ValueError, 'shown to you'):
             Desktop({}).execute(Command('close_app', 'chrome'), 0, True)
 
     def test_app_that_stays_open_is_reported(self):

@@ -43,8 +43,8 @@ def validate_intent(data):
     if data['action'] in ['play_youtube', 'play_local'] and not data['query'].strip():
         raise ValueError('Please include a song name.')
     if data['action'] == 'desktop':
-        from desktop import Command, CONTROL, FILE_ACTIONS, WRITING, validate
-        if data['query'] in {'type', 'confirm_action', 'cancel_action', 'save_reminder', CONTROL} | FILE_ACTIONS | WRITING:
+        from desktop import Command, CONTROL, FILE_ACTIONS, NOTE_ACTIONS, WINDOW, WRITING, validate
+        if data['query'] in {'type', 'confirm_action', 'cancel_action', 'save_reminder', CONTROL} | FILE_ACTIONS | NOTE_ACTIONS | WINDOW | WRITING:
             raise ValueError('Use the exact voice phrase for typing or confirmation.')
         validate(Command(data['query'], data['title']))
     return data
@@ -106,14 +106,44 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError('Local Ollama API must not redirect requests.')
 
 
-def ollama_api(route, body=None):
+def ollama_open(route, body=None):
     # Fixed loopback endpoint; no proxies and no redirects to external services.
     payload = None if body is None else json.dumps(body).encode()
     request = urllib.request.Request('http://127.0.0.1:11434/api/' + route,
                                      data=payload, headers={'Content-Type': 'application/json'})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-    with opener.open(request, timeout=120) as response:
+    return opener.open(request, timeout=120)
+
+
+def ollama_api(route, body=None):
+    with ollama_open(route, body) as response:
         return json.load(response)
+
+
+class Stopped(ValueError):
+    """The owner stopped it, so it is not an error."""
+
+
+def ollama_stream(route, body, show, stop):
+    """The same answer as ollama_api, but show(text so far) is called as the words arrive.
+
+    Leaving early closes the connection, which also makes Ollama stop writing.
+    """
+    text = ''
+    with ollama_open(route, {**body, 'stream': True}) as response:
+        for line in response:
+            if stop.is_set():
+                raise Stopped('Stopped. Nothing was typed.')
+            part = json.loads(line)
+            if part.get('error'):
+                raise ValueError('The AI couldn’t finish: ' + str(part['error'])[:200])
+            words = part.get('message', {}).get('content', '')
+            if words:
+                text += words
+                show(text)
+            if part.get('done'):
+                return {'message': {'content': text}}
+    raise ValueError('The AI stopped before it was finished. Try again.')
 
 
 COMMANDS = '''open Notepad | open Chrome | open Downloads | open <app, file or folder name>
@@ -132,7 +162,7 @@ pause music | next track | previous track'''
 REPHRASE = {'type': 'object', 'properties': {'command': {'type': 'string'}}, 'required': ['command']}
 
 
-def rephrase(text, model):
+def rephrase(text, model, before=''):
     """The request in the words of one exact command, or '' when none fits. The result is only ever
     read by the exact-phrase parser, so the AI can't add anything that parser doesn't understand."""
     if not model or 'cloud' in model.lower():
@@ -145,9 +175,11 @@ one thing, or no pattern fits, reply with an empty command: a wrong command does
 Examples: "I want to look at my downloads" -> open Downloads. "make it a bit louder" -> volume up.
 "get rid of the calculator window" -> close calculator. "what's the weather like" -> empty.
 "open Word and type hello" -> empty. "can you help me write a thank you note to my aunt" -> write a thank you note to my aunt.'''
-    reply = ollama_api('chat', {'model': model, 'stream': False, 'format': REPHRASE, 'keep_alive': '10m',
+    if before:
+        prompt += f'\nTheir last command was: {before}. Use it only to work out what words like "it" or "there" mean.'
+    reply = ollama_api('chat', {'model': model, 'stream': False, 'format': REPHRASE, 'keep_alive': '30m',
                                 'messages': [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': text}],
-                                'options': {'temperature': 0, 'num_ctx': 2048, 'num_predict': 60}})
+                                'options': {'temperature': 0, 'num_ctx': 4096, 'num_predict': 60}})
     said = json.loads(reply['message']['content']).get('command', '')
     return said.strip() if isinstance(said, str) and len(said) < 300 and '\n' not in said else ''
 
@@ -161,8 +193,8 @@ def parse_command(text, model):
     if info.get('remote_host') or info.get('remote_model'):
         raise ValueError('This model uses a remote service. Select a local model.')
     now = datetime.now()
-    from desktop import NAMES, FILE_ACTIONS, CONTROL, WRITING
-    desktop_names = sorted(NAMES - FILE_ACTIONS - WRITING - {CONTROL, 'confirm_action', 'cancel_action', 'save_reminder', 'type'})
+    from desktop import NAMES, FILE_ACTIONS, NOTE_ACTIONS, WINDOW, CONTROL, WRITING
+    desktop_names = sorted(NAMES - FILE_ACTIONS - NOTE_ACTIONS - WINDOW - WRITING - {CONTROL, 'confirm_action', 'cancel_action', 'save_reminder', 'type'})
     prompt = f'''You classify one English request for a student laptop assistant.
 Return only a JSON object matching this schema: {json.dumps(SCHEMA)}
 Current laptop local date/time: {now.isoformat(timespec="seconds")}; weekday: {now:%A}.
@@ -201,7 +233,7 @@ Example: remind me to stretch in 2 minutes -> action add_task, title stretch,
 delay_minutes 2, date and time empty.'''
     response = ollama_api('chat', {'model': model, 'stream': False, 'format': SCHEMA,
         'messages': [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': text}],
-        'options': {'temperature': 0, 'num_ctx': 4096}, 'keep_alive': '10m'})
+        'options': {'temperature': 0, 'num_ctx': 4096}, 'keep_alive': '30m'})
     return validate_intent(json.loads(response['message']['content']))
 
 

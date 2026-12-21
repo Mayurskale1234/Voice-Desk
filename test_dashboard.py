@@ -1,5 +1,6 @@
 """Checks for the dashboard's wording and voice meter. No window, microphone or sound."""
 import threading
+import time
 import unittest
 from unittest.mock import patch
 from dashboard import action_question, plain_error, Dashboard
@@ -38,12 +39,34 @@ class MeterTests(unittest.TestCase):
 
     def test_level_returns_to_zero_when_recording_fails(self):
         voice = Voice({}, threading.Lock())
-        def fail(stop_event, status):
+        def fail(*args):
             voice.level = 0.5
             raise RuntimeError('Microphone unplugged')
         with patch.object(voice, '_record', side_effect=fail), self.assertRaises(RuntimeError):
             voice.record(threading.Event())
         self.assertEqual(voice.level, 0.0)
+
+
+class PillTests(unittest.TestCase):
+    def look(self, outcome=None, **state):
+        from types import SimpleNamespace
+        from dashboard import Dashboard
+        board = Dashboard.__new__(Dashboard)
+        values = dict(voice_stop=threading.Event(), pending_action=None, awake=False, writing=False, busy=False, speaking=threading.Event(),
+                      voice=SimpleNamespace(model=1), config={}, offer='', offer_time=0) | state
+        board.app, board.outcome = SimpleNamespace(**values), outcome
+        board.last_heard, board.ask_title = SimpleNamespace(get=lambda: 'open notes'), SimpleNamespace(get=lambda: 'Delete the note?')
+        return board.pill_state()
+
+    def test_pill_says_what_is_happening(self):
+        off = threading.Event()
+        off.set()
+        now = time.monotonic()
+        for state, look in [({}, 'waiting'), ({'awake': True}, 'awake'), ({'busy': True}, 'working'), ({'writing': True, 'busy': True}, 'working'),
+                            ({'pending_action': (1,)}, 'asking'), ({'voice_stop': off}, 'off'), ({'outcome': ('error', 'No', now)}, 'error'),
+                            ({'outcome': ('done', 'Yes', now - 60)}, 'waiting')]:
+            self.assertEqual(self.look(**state)[0], look, state)
+        self.assertEqual(self.look(busy=True)[1], 'Open notes')
 
 
 if __name__ == '__main__':
