@@ -431,7 +431,7 @@ class Dashboard:
                   ('Windows', ['Switch window', 'Snap left', 'Show desktop']),
                   ('Browser', ['New tab', 'Next tab', 'Go back', 'Scroll down']),
                   ('Mouse', ['Show grid', 'Grid five', 'Click', 'Hide grid']),
-                  ('Sound', ['Volume up', 'Mute', 'Pause music', 'Next track']),
+                  ('Sound', ['Set volume to 50', 'Unmute', 'Pause Apple Music', 'Pause the video', 'Next song']),
                   ('Google and YouTube', ['Search Google for Python tutorials', 'Search YouTube for science experiments',
                                           'Play relaxing piano music on YouTube']),
                   ('Spotify', ['Search Spotify for Ocean', 'Play Yellow by Coldplay on Spotify', 'Pause Spotify']),

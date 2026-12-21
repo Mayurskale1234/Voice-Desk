@@ -936,6 +936,8 @@ class Assistant:
             elif 'spotify' in place:
                 command = Command('spotify_play', value)
             name = command.name
+        if name == 'resume_music' and not value and place == 'youtube':  # Carry on with the video that was playing.
+            command = Command(name, 'YouTube')
         if sys.platform == 'darwin' and self.recent_app() == 'notes':
             import mac_screen
             notes = mac_screen.running('notes')
