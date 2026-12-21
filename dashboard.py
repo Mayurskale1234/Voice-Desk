@@ -12,8 +12,9 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import ttk, messagebox
 import claude_online
+import talk
 from desktop import Command
-from theme import (Theme, meter_height, BODY, RAIL, PANEL, FIELD, INK, MUTED, WELL, WELL_KEY, WELL_TEXT,
+from theme import (Theme, meter_height, MAC, BODY, RAIL, PANEL, FIELD, INK, LINE, MUTED, WELL, WELL_KEY, WELL_TEXT,
                    WELL_MUTED, SIGNAL, ACTION, STOP, GOOD, DISPLAY, DISPLAY_BOLD, TEXT_FACE, MONO)
 
 ROOT = Path(__file__).resolve().parent
@@ -47,6 +48,11 @@ def validated_settings(current, values, microphone):
                   spotify_client_id=values['spotify_client_id'].strip())
     for key in ['allow_web', 'allow_youtube', 'allow_spotify', 'allow_screen_control']:
         result[key] = bool(values[key])
+    result['listen_on_start'] = bool(values.get('listen_on_start', current.get('listen_on_start', False)))
+    if 'voice_name' in values:
+        result['voice_name'] = values['voice_name']
+    if 'show_pill' in values:
+        result['show_pill'] = bool(values['show_pill'])
     return result
 
 
@@ -67,6 +73,7 @@ def action_question(command, window_title):
             'close_window': ('Close this window?', window_title),
             'close_app': (f'Close {command.value}?', 'All its windows will close. It may ask you to save your work.'),
             'control_screen': (f'Take control to {command.value[:1].lower()}{command.value[1:].rstrip(".")}?', 'I’ll use the mouse and keyboard, and send what’s on screen to Claude. Esc stops it.'),
+            'quit_assistant': ('Close completely?', 'You would have to open it again yourself.'),
             'lock': ('Lock this computer?', 'You will need to sign in again.'),
             'shutdown': ('Shut down this computer?', 'Save your work first. It starts straight away.'),
             'restart': ('Restart this computer?', 'Save your work first. It starts straight away.'),
@@ -82,6 +89,7 @@ class Dashboard:
         self.spotify_devices = []
         self.shown_pending = None
         self.banner = None
+        self.pill, self.outcome = None, None
         self.ask_context = ''
         self.theme = Theme(self.root)
         px = self.px = self.theme.px
@@ -114,6 +122,8 @@ class Dashboard:
         self.update_services()
         self.root.bind('<Escape>', lambda e: app.stop_handsfree())
         self.draw_meter()
+        if MAC:
+            self.root.after(300, self.draw_pill)
 
     # ---- building blocks -------------------------------------------------
 
@@ -176,13 +186,13 @@ class Dashboard:
         self.label(rail, 'Voice Desk', size=18, face=DISPLAY_BOLD).pack(anchor='w', padx=px(26), pady=(px(26), px(20)))
         self.nav = {}
         for name in ['Assistant', 'Reminders', 'Commands', 'Activity', 'Settings']:
-            button = ttk.Button(rail, text=name, style='Nav.TButton', cursor='hand2',
+            button = ttk.Button(rail, text=self.wake() if name == 'Assistant' else name, style='Nav.TButton', cursor='hand2',
                                 command=lambda n=name: self.show_page(n))
             button.pack(fill='x', padx=px(12), pady=(0, px(4)))
             self.nav[name] = button
         lower = tk.Frame(rail, bg=RAIL)
         lower.pack(side='bottom', fill='x', padx=px(26), pady=px(22))
-        self.rail_stop = ttk.Button(lower, text='Stop listening', style='RailStop.TButton', command=self.app.stop_handsfree)
+        self.rail_stop = ttk.Button(lower, text='Stop listening', style='RailStop.TButton', command=self.app.stop_microphone)
         self.ollama_row = self.row(lower)
         self.ollama_row.pack(fill='x')
         self.dots = {color: self.theme.rounded(color, RAIL, 5, middle=0) for color in [MUTED, GOOD, STOP]}
@@ -266,8 +276,61 @@ class Dashboard:
         self.heard_label.grid(row=0, column=1, sticky='ew')
         self.label(self.talk, 'Voice Desk', color=MUTED).grid(row=1, column=0, sticky='nw', padx=(0, px(22)), pady=(px(17), 0))
         self.label(self.talk, var=self.last_result, size=12, wrap=True).grid(row=1, column=1, sticky='ew', pady=(px(14), 0))
+        self.build_draft()
         self.label(self.talk, 'Next reminder', color=MUTED).grid(row=3, column=0, sticky='nw', padx=(0, px(22)), pady=(px(18), 0))
         self.label(self.talk, var=self.next_task, wrap=True).grid(row=3, column=1, sticky='new', pady=(px(18), 0))
+
+    def build_draft(self):
+        """What the AI is writing, shown word by word. Hidden until something is written."""
+        px = self.px
+        self.draft = self.row(self.talk)
+        self.draft.grid(row=2, column=1, sticky='ew', pady=(px(12), 0))
+        self.draft.grid_remove()
+        buttons = self.row(self.draft)
+        buttons.pack(side='bottom', fill='x', pady=(px(8), 0))
+        self.draft_copy = ttk.Button(buttons, text='Copy text', style='Primary.TButton', command=self.copy_draft)
+        self.draft_copy.pack(side='left', padx=(0, px(10)))
+        self.draft_end = ttk.Button(buttons, text='Stop', command=self.end_draft)
+        self.draft_end.pack(side='left')
+        self.draft_text = tk.Text(self.draft, height=8, wrap='word', state='disabled', font=(TEXT_FACE, 12), bg=FIELD, fg=INK,
+                                  relief='flat', highlightthickness=1, highlightbackground=LINE, padx=px(12), pady=px(10))
+        scroll = ttk.Scrollbar(self.draft, style='Panel.Vertical.TScrollbar', command=self.draft_text.yview)
+        self.draft_text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side='right', fill='y')
+        self.draft_text.pack(side='left', fill='both', expand=True)
+
+    def start_draft(self):
+        self.show_draft('')
+        self.draft_copy.configure(text='Copy text', state='disabled')
+        self.draft.grid()
+
+    def show_draft(self, text):
+        """Add the new words. Keeps the place of someone who has scrolled up to read."""
+        box = self.draft_text
+        following, old = box.yview()[1] >= 0.999, box.get('1.0', 'end-1c')
+        if text == old:
+            return
+        box.configure(state='normal')
+        if not text.startswith(old):  # Tidying changed something earlier.
+            box.delete('1.0', 'end')
+            old = ''
+        box.insert('end', text[len(old):])
+        box.configure(state='disabled')
+        if following:
+            box.see('end')
+        self.draft_copy.configure(text='Copy text', state='normal' if text else 'disabled')
+
+    def copy_draft(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.draft_text.get('1.0', 'end-1c'))
+        self.draft_copy.configure(text='Copied')
+
+    def end_draft(self):
+        """Stop while it is being written, Close afterwards."""
+        if self.app.busy:
+            self.app.stop_writing()
+        else:
+            self.draft.grid_remove()
 
     def layout_meter(self, width, height):
         """Rebuild the bars for a new width. Bars grow up from the bottom edge."""
@@ -283,11 +346,18 @@ class Dashboard:
                            text='Above the dashed line counts as speech')
         self.meter_moving = True
 
+    def in_front(self):
+        import AppKit
+        return bool(AppKit.NSApplication.sharedApplication().isActive())
+
     def draw_meter(self):
         """Show the real microphone level while recording, and stay still otherwise."""
         if self.app.stop.is_set():
             return
         level = self.app.voice.level
+        if MAC and not self.in_front():  # Nobody sees it behind other apps, and drawing it keeps the processor busy.
+            self.root.after(300, self.draw_meter)
+            return
         if self.bars and (level or self.meter_moving):
             self.levels = self.levels[1:] + [level]
             self.meter_moving = any(self.levels)
@@ -304,7 +374,7 @@ class Dashboard:
                 canvas.itemconfigure(bar, fill=loud if value >= threshold else '#5a6c9e' if value else WELL_KEY)
             y, width = base - meter_height(threshold)*reach, canvas.winfo_width()
             canvas.coords(self.speech_line, 0, y, width, y)
-        self.root.after(40, self.draw_meter)
+        self.root.after(80, self.draw_meter)
 
     # ---- Reminders -------------------------------------------------------
 
@@ -354,6 +424,13 @@ class Dashboard:
                                           'Play relaxing piano music on YouTube']),
                   ('Spotify', ['Search Spotify for Ocean', 'Play Yellow by Coldplay on Spotify', 'Pause Spotify']),
                   ('Reminders', ['Remind me to stretch in 2 minutes', 'Save reminder', 'Show my tasks'])]
+        if MAC:
+            groups[:5] = [('Open anything', ['Open WhatsApp', 'Open Downloads', 'I want to listen to music', 'Switch to Safari', 'Close Calculator', 'What’s open?']),
+                          ('In the open window', ['What’s on this window?', 'Click New Message', 'Search for whales here', 'Read this page', 'New window']),
+                          ('Computer', ['Bluetooth settings', 'Volume up', 'Hide Music', 'Close all apps'])]
+            groups[:0] = [('Notes', ['Open Notes', 'New note called shopping list', 'Open note shopping list', 'Search notes for budget', 'Delete this note', 'Close Notes']),
+                          ('Edit a note', ['Delete last paragraph', 'Remove the word very', 'Replace cat with dog', 'Change title to My Day', 'Clear the note', 'Undo']),
+                          ('Format a note', ['Make the title bold', 'Highlight the last sentence', 'Make the last paragraph a heading', 'Make a checklist', 'Read my note'])]
         for column in range(3):
             body.grid_columnconfigure(column, weight=1, uniform='groups')
         for index, (title, phrases) in enumerate(groups):
@@ -445,13 +522,25 @@ class Dashboard:
         self.field(card, 5, 'Speech recognition', 'base.en is faster, small.en is more accurate. Download after changing.',
                    ttk.Combobox(card, textvariable=self.vars['whisper_model'], values=['base.en', 'small.en'], state='readonly'),
                    ttk.Button(card, text='Download', command=self.download_model))
+        self.vars['listen_on_start'] = tk.BooleanVar(value=app.config.get('listen_on_start', False))
+        ttk.Checkbutton(card, text='Start listening for the wake phrase when Voice Desk opens', variable=self.vars['listen_on_start']).grid(
+            row=6, column=0, columnspan=3, sticky='w', pady=(px(6), 0))
+        if MAC:
+            self.vars['show_pill'] = tk.BooleanVar(value=app.config.get('show_pill', True))
+            ttk.Checkbutton(card, text='Show the pill at the top right of the screen', variable=self.vars['show_pill']).grid(
+                row=7, column=0, columnspan=3, sticky='w', pady=(px(6), 0))
 
         card = self.settings_card(body, 'Answering')
         app.model_name = tk.StringVar(value=app.config.get('ollama_model', ''))
         app.models = ttk.Combobox(card, textvariable=app.model_name, state='readonly', values=[app.model_name.get()])
         self.field(card, 1, 'AI model', 'Runs in Ollama on this laptop.', app.models, ttk.Button(card, text='Refresh list', command=app.load_models))
         self.field(card, 2, 'Speaking speed', '80 is slow, 300 is fast.', ttk.Entry(card, textvariable=self.vars['speech_rate']),
-                   ttk.Button(card, text='Test voice', command=lambda: app.say('Your offline voice is working.')))
+                   ttk.Button(card, text='Test voice', command=self.test_voice))
+        if MAC:
+            self.voices = {talk.label(name): name for name in talk.installed_voices()}
+            chosen = app.config.get('voice_name', 'Samantha')
+            self.voice_choice = tk.StringVar(value=talk.label(chosen))
+            self.field(card, 3, 'Voice', 'How Voice Desk sounds.', ttk.Combobox(card, textvariable=self.voice_choice, state='readonly', values=list(self.voices)))
 
         card = self.settings_card(body, 'Online services')
         self.label(card, 'Searches and playback use the internet, and you can turn each one off.',
@@ -527,6 +616,8 @@ class Dashboard:
         try:
             values = {k: v.get() for k, v in self.vars.items()}
             values['ollama_model'] = self.app.model_name.get()
+            if MAC:
+                values['voice_name'] = self.voices.get(self.voice_choice.get(), 'Samantha')
             updated = validated_settings(self.app.config, values, self.microphones[self.mic_name.get()])
             old_model = self.app.config.get('whisper_model')
             (ROOT / 'config.json').write_text(json.dumps(updated, indent=2), encoding='utf-8')
@@ -738,6 +829,58 @@ class Dashboard:
         if waiting is not None and waiting is action:
             self.ask_detail.set(f'{self.ask_context}\nOr say “{self.wake()}, confirm action”. Expires in {seconds} seconds.')
 
+    def test_voice(self):
+        if MAC:  # The voice chosen here, before it is saved.
+            talk.start_saying('Hello! This is how I sound.', self.app.config | {'voice_name': self.voices.get(self.voice_choice.get(), 'Samantha')})
+        else:
+            self.app.say('Your offline voice is working.')
+
+    def pill_state(self):
+        """(look, title, detail) for the pill on screen."""
+        app, heard = self.app, self.last_heard.get()
+        heard = heard[:1].upper() + heard[1:]
+        listening = not app.voice_stop.is_set()
+        if app.pending_action:
+            return 'asking', self.ask_title.get() or 'Are you sure?', f'Say “{self.wake()}, yes” or “{self.wake()}, no”'
+        if app.awake:
+            return 'awake', 'Yes? I’m listening', 'Say your command now'
+        if app.writing:
+            return 'working', heard, f'Writing… Say “{self.wake()}, stop” to stop'
+        if app.busy:
+            return 'working', heard, 'Working on it…'
+        if self.outcome and time.monotonic() - self.outcome[2] < (6 if self.outcome[0] == 'error' else 3.5):
+            return self.outcome[0], heard, re.sub(r'^Done: .*', 'Done', plain_error(self.outcome[1]))  # "Done: open app notes" reads oddly here.
+        if app.speaking.is_set():
+            return 'speaking', app.saying or 'Speaking', f'Say “{self.wake()}” to interrupt'
+        if not listening:
+            return 'off', 'Not listening', 'Click Start hands-free in Voice Desk'
+        if app.voice.model is None:
+            return 'loading', 'Voice Desk', 'Getting ready…'
+        if app.offer and time.monotonic() - app.offer_time < 90:
+            return 'waiting', app.offer_words, f'Say “{self.wake()}, yes” or “{self.wake()}, no”'
+        return 'waiting', f'Say “{self.wake()}”', 'Then your command'
+
+    def draw_pill(self):
+        """Keep the pill at the top right of the screen up to date, so you can see it from any app."""
+        if self.app.stop.is_set():
+            if self.pill:
+                self.pill.close()
+            return
+        try:
+            if self.app.config.get('show_pill', True):
+                if not self.pill:
+                    import mac_pill
+                    self.pill = mac_pill.Pill()
+                self.pill.show(*self.pill_state())
+                self.pill.level(self.app.voice.level)
+            elif self.pill:
+                self.pill.close()
+                self.pill = None
+        except Exception as exc:  # The pill is only for show. Never let it stop the app.
+            self.app.report(f'The pill on screen stopped: {exc}')
+            return
+        self.root.after(100, self.draw_pill)
+
     def sync_state(self):
         app = self.app
         listening = not app.voice_stop.is_set()
@@ -748,7 +891,7 @@ class Dashboard:
         elif app.agent:
             state, hint, color = 'Using your screen', app.status.get().rstrip('.…') + '. Press Esc or move the mouse to stop.', SIGNAL
         elif app.speaking.is_set():
-            state, hint, color = 'Speaking', 'Wait for the reply to finish before your next command.', WELL_TEXT
+            state, hint, color = 'Speaking', f'Say “{self.wake()}” to interrupt.' if MAC else 'Wait for the reply to finish before your next command.', WELL_TEXT
         elif listening and not app.busy and app.voice.model is None:
             state, hint, color = 'Getting ready', 'Loading speech recognition. This takes a few seconds.', WELL_TEXT
         elif listening and not app.busy and not app.awake:
@@ -775,6 +918,7 @@ class Dashboard:
             self.input_hint.place_forget()
         else:
             self.input_hint.place(in_=app.input, x=self.px(11), rely=0.5, anchor='w')
+        self.draft_end.configure(text='Stop' if app.busy else 'Close')
         self.sync_pending()
         if self.last_result.get() == '…' and not app.busy:
             self.last_result.set('Done.')

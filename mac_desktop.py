@@ -72,6 +72,22 @@ def require_accessibility():
                          'Terminal) in System Settings > Privacy & Security > Accessibility, then restart it.')
 
 
+def keys_allowed():
+    try:
+        import Quartz
+        return bool(Quartz.CGPreflightPostEventAccess())
+    except Exception:
+        return False
+
+
+def require_keys():
+    """Key presses and clicks go to the whole Mac, so access to a few chosen apps is not enough for them."""
+    require_accessibility()
+    if not keys_allowed():
+        raise ValueError('Nothing was done. This needs key presses or clicks, and macOS only lets Voice Desk '
+                         'control the apps you chose. Writing in those apps still works.')
+
+
 def open_app(name, config):
     configured = config.get('applications', {}).get(name)
     if configured:
@@ -90,6 +106,8 @@ def open_app(name, config):
 
 
 def media_key(name):
+    # Without permission macOS drops the key silently, so the command would falsely report success.
+    require_keys()
     from AppKit import NSEvent
     import Quartz
     code = MEDIA_KEYS[name]
@@ -176,7 +194,7 @@ def osascript(script):
 
 def lock():
     # Control-Command-Q is the system Lock Screen shortcut.
-    require_accessibility()
+    require_keys()
     import pyautogui
     pyautogui.hotkey('ctrl', 'command', 'q', interval=0.05)
 

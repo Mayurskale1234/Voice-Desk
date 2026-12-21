@@ -6,6 +6,7 @@ exact position of each control, so nothing has to guess from a picture. No scree
 import ctypes
 import ctypes.wintypes
 import re
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -76,6 +77,9 @@ def automation():
 
 
 def start_thread():
+    if sys.platform == 'darwin':
+        import mac_desktop
+        return mac_desktop.require_accessibility()
     import comtypes
     comtypes.CoInitialize()
     _local.service = None

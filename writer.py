@@ -5,6 +5,7 @@ command, and nothing is sent or submitted: new lines are pressed as Enter only i
 """
 import ctypes
 import re
+import sys
 import time
 import agent
 import computer
@@ -21,9 +22,11 @@ ABOUT = re.compile(r'\s*(?:,|:)?\s*(?:on|about|for|to|from|of|explaining|describ
 STATES = re.compile(r'\s*(?:is|was|are|were|has|have|had|will|would|can|could|should|must|needs?|by)\b', re.I)
 # "I have ideas about life" and "the note is late" are things to type, not requests for text.
 SENTENCE = re.compile(r'(?:i|you|he|she|it|we|they|this|that|these|those|there|here|dear|hi|hello|is|are|do|does)\b', re.I)
-PLACE = re.compile(r'(?:open|in|go to|start) (?:a |the )?(?:new )?notepad(?:,| and| then|, and)* ', re.I)
+# Pages that can be named in a request. Notes and TextEdit only exist on a Mac.
+PAGE = r'(?:(?:a|the|my|apple) )*(?:new )?(?P<page>notepad|notes?|textedit)(?: app)?' if sys.platform == 'darwin' else r'(?:a |the )?(?:new )?(?P<page>notepad)'
+PLACE = re.compile(rf'(?:open|in|go to|start) {PAGE}(?:,| and| then|, and)* ', re.I)
 AFTER = re.compile(r',? (?:and|then|and then) (save|send|print|share|post|submit|email) (?:it|that|this)\b.*$', re.I)
-PLACE_END = re.compile(r' (?:in|into|on) (?:a |the )?(?:new )?notepad$', re.I)
+PLACE_END = re.compile(rf' (?:in|into|on) {PAGE}$', re.I)
 DONE = {'save': 'saved', 'send': 'sent', 'print': 'printed', 'share': 'shared', 'post': 'posted', 'submit': 'submitted', 'email': 'emailed'}
 
 RULES = '''You write text for someone who asked by voice. It is typed straight into their document, so reply with only the text itself:
@@ -35,7 +38,7 @@ Do not make up quotes, sources, statistics or personal details. Where a name is 
 
 
 def writing_request(text):
-    """('compose', what, in_notepad, unfinished), ('type', words, ...) to type words as said, or None."""
+    """('compose', what, page, unfinished), ('type', words, ...) to type words as said, or None. page is '', 'notepad' or 'notes'."""
     text = text.strip()
     place = PLACE.match(text)
     if place:
@@ -45,21 +48,26 @@ def writing_request(text):
         return None
     verb, what = match['verb'].lower(), match['what'].strip()
     after = AFTER.search(what)
-    request = PLACE_END.sub('', (what[:after.start()] if after else what).rstrip(' .!'))
-    notepad, unfinished = bool(place or request != (what[:after.start()] if after else what).rstrip(' .!')), DONE[after[1].lower()] if after else ''
+    request = (what[:after.start()] if after else what).rstrip(' .!')
+    end = PLACE_END.search(request)
+    if end:
+        request = request[:end.start()]
+    named = (place or end)['page'].lower() if place or end else ''
+    page = 'notes' if named.startswith('note') and named != 'notepad' else 'notepad' if named else ''
+    unfinished = DONE[after[1].lower()] if after else ''
     piece = PIECE.fullmatch(request)
     asks = piece and (piece['count'] or re.match(r'(?:me|us)\b', request, re.I))
     about = piece and ABOUT.match(piece['rest'])
     if verb.startswith('type') or verb in ('give', 'make', 'create'):
         # "Type a message for Sam" asks for text; "type a list is enough" is dictation.
         if asks and about:
-            return 'compose', request, notepad, unfinished
-        return ('type', what, notepad, '') if verb.startswith('type') and place else None
+            return 'compose', request, page, unfinished
+        return ('type', what, page, '') if verb.startswith('type') and place else None
     if verb in ('compose', 'draft') or verb in ('write', 'write up') and (
             re.match(r'(?:(?:something|anything|more)\b.*\b)?(?:about|on)\s+\w', request, re.I)
             or piece and not SENTENCE.match(request) and not STATES.match(piece['rest']) and (asks or about)):
-        return 'compose', request, notepad, unfinished
-    return 'type', re.sub(r'^(?:this|the words?)[:,]\s*', '', what, flags=re.I), notepad, ''
+        return 'compose', request, page, unfinished
+    return 'type', re.sub(r'^(?:this|the words?)[:,]\s*', '', what, flags=re.I), page, ''
 
 
 def tidy(text):
@@ -75,11 +83,36 @@ def tidy(text):
     return text.strip()
 
 
+def settled(raw):
+    """The part of an unfinished text that tidy() won't change any more, so it can already be typed."""
+    if raw.lstrip()[:1] == '<' and '</think>' not in raw:
+        return ''
+    text = tidy(raw)
+    first, _, rest = text.partition('\n')
+    if not rest and (len(first) < 12 or first[0] == '`' or len(first) < 140 and re.match(r'(?:sure|certainly|of course|okay|ok|here)\b', first, re.I)):
+        return ''  # It may turn out to be "Here is your essay:".
+    before, _, last = text.rpartition('\n')
+    if re.fullmatch(r'\s*[#*•`_-]*\s*', last) or last.startswith('```'):
+        last = ''
+    for mark in ('**', '__'):
+        if last.count(mark) % 2:
+            last = last[:last.rindex(mark)]
+    return (before + '\n' + last).rstrip('*_ \n') if before else last.rstrip('*_ ')
+
+
+def live_page(desktop, target, page, stop):
+    """Somewhere to type the words while they are being written, or None to type them all at the end."""
+    if sys.platform != 'darwin':
+        return None
+    import mac_screen
+    return mac_screen.Live(desktop, target, page, stop)
+
+
 def compose(request, model, ask_model):
     """Ask the AI on this laptop to write it."""
     if not model or 'cloud' in model.lower():
         raise ValueError('Choose an AI model that runs on this laptop in Settings first.')
-    reply = ask_model('chat', {'model': model, 'stream': False, 'keep_alive': '10m',
+    reply = ask_model('chat', {'model': model, 'stream': False, 'keep_alive': '30m',
                                'messages': [{'role': 'system', 'content': RULES}, {'role': 'user', 'content': 'Write ' + request}],
                                'options': {'temperature': 0.7, 'num_ctx': 4096, 'num_predict': 2000}})
     text = tidy(reply['message']['content'])
@@ -178,13 +211,19 @@ def type_in(desktop, handle, box, text, stop):
     return ''
 
 
-def place(desktop, text, target, in_notepad, stop):
-    """Type where the cursor was when the owner asked, or on a new Notepad page. Returns what is left over."""
+def place(desktop, text, target, page, stop):
+    """Type where the cursor was when the owner asked, or on a new page. Returns what is left over."""
     handle, box = target, None
     front = desktop.foreground()
+    if sys.platform == 'darwin' and page:  # They named the app, so it doesn't matter which one is in front.
+        import mac_screen
+        return mac_screen.place(desktop, text, target, page, stop)
     if front != target and not desktop.is_ours(front) and front:
         return text  # The owner moved on to something else, so leave it alone.
-    if not in_notepad and target and not desktop.is_ours(target) and computer.window_in_front(target):
+    if sys.platform == 'darwin':
+        import mac_screen
+        return mac_screen.place(desktop, text, target, page, stop)
+    if not page and target and not desktop.is_ours(target) and computer.window_in_front(target):
         desktop.focus(target)
         box = writing_box(target)
     if not box:

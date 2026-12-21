@@ -1,5 +1,6 @@
 """Online services with local intent parsing. Browser navigation is not playback proof."""
 import re
+import sys
 import webbrowser
 from urllib.parse import quote, quote_plus
 
@@ -38,9 +39,17 @@ def parse_online(text):
     match = re.fullmatch(r'(?:google|search web for) (.+)', raw, re.I)
     if match:
         return 'web_search', match[1].strip()
+    match = re.fullmatch(r'play(?: (.+?))? (?:on|using|in|from) (?:apple music|the music app|my music|my library|music)', raw, re.I)
+    if match:
+        song = (match[1] or '').strip()
+        return 'music_play', '' if re.fullmatch(r'(?:some |a |my |the |any )?(?:music|songs?|something|tunes?)', song, re.I) else song
     match = re.fullmatch(r'play (.+?) (?:on|using|in) (youtube|spotify)', raw, re.I)
     if match:
         return match[2].lower() + '_play', match[1].strip()
+    # "Play Believer by Imagine Dragons": a song on YouTube. Not "play pause", "play it" or "play music", which mean something else.
+    match = re.fullmatch(r'play (?!(?:it|this|that|pause|next|previous|the (?:song|video|music)|a song|songs?|music|some music|something|spotify)$)(.{2,80})', raw, re.I)
+    if match:
+        return 'play_song', match[1].strip()
     match = re.fullmatch(r'open (?:my )?(youtube|spotify) and play (.+)', raw, re.I)
     if match:
         return match[1].lower() + '_play', match[2].strip()
@@ -52,8 +61,16 @@ def check_cancel(cancel_event):
         raise ValueError('Command cancelled.')
 
 
+# The browser the owner opened last, on a Mac. Pages open there instead of in the default browser.
+BROWSER = ''
+
+
 def open_page(url, cancel_event=None):
     check_cancel(cancel_event)
+    if BROWSER and sys.platform == 'darwin':
+        import subprocess
+        if not subprocess.run(['open', '-a', BROWSER, url], capture_output=True, timeout=20).returncode:
+            return
     if not webbrowser.open(url, new=2):
         raise RuntimeError('Your default browser could not be opened.')
 

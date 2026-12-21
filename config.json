@@ -8,11 +8,13 @@
   "allow_spotify": true,
   "spotify_client_id": "",
   "spotify_device_name": "",
-  "wake_phrase": "assistant",
+  "wake_phrase": "leo",
+  "listen_on_start": true,
   "voice_threshold": 0.012,
   "max_utterance_seconds": 12,
   "applications": {},
   "chrome_path": "",
   "folders": {},
-  "speech_rate": 170
+  "speech_rate": 170,
+  "voice_name": "sarvam:priya"
 }

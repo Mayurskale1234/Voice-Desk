@@ -1,7 +1,10 @@
 """Writing checks. Nothing here types, opens a window, or uses the AI."""
+import json
+import queue
 import threading
 import unittest
 from unittest.mock import MagicMock, patch
+import core
 import writer
 from desktop import Command, fast_command
 from screen import Element, Screen
@@ -48,6 +51,16 @@ class TextTests(unittest.TestCase):
         raw = 'Sure! Here is an essay on AI:\n\n# **Artificial Intelligence**\n\n\n\nIt *is* here.  \n* one\n\x07* two'
         self.assertEqual(writer.tidy(raw), 'Artificial Intelligence\n\nIt *is* here.\n- one\n- two')
         self.assertEqual(writer.tidy('Dear Sam,\n\nHere is the plan:\nRest.'), 'Dear Sam,\n\nHere is the plan:\nRest.')
+
+    def test_words_typed_early_never_have_to_change(self):
+        for raw in ['Sure! Here is an essay on AI:\n\n# **Artificial Intelligence**\n\n\n\nIt *is* here.  \n* one\n* **two** and __three__\n\n\nThe end.',
+                    'Here is the plan for a very simple day: rest.', '```\nA poem\nof two lines\n```', 'Okay then, a short line', '<think>Hm.\nYes</think>\nWhales sing.']:
+            final, longest = writer.tidy(raw), ''
+            for end in range(len(raw) + 1):
+                early = writer.settled(raw[:end])
+                self.assertTrue(final.startswith(early), (raw[:end], early))
+                longest = max(longest, early, key=len)
+            self.assertGreater(len(longest), len(final) * 0.3 if len(final) > 60 else -1)
 
     def test_cloud_models_and_empty_answers_are_refused(self):
         with self.assertRaises(ValueError):
@@ -119,6 +132,38 @@ class PlaceTests(unittest.TestCase):
         note.assert_not_called()
 
 
+class StreamTests(unittest.TestCase):
+    def stream(self, *parts, stop=None, show=None):
+        seen = []
+        lines = [json.dumps(part).encode() for part in parts]
+        with patch('core.ollama_open') as opened:
+            opened.return_value.__enter__.return_value = lines
+            answer = core.ollama_stream('chat', {'model': 'm', 'stream': False}, show or seen.append, stop or threading.Event())
+        self.assertIs(opened.call_args.args[1]['stream'], True)
+        return answer, seen
+
+    @staticmethod
+    def words(text, done=False):
+        return {'message': {'content': text}, 'done': done}
+
+    def test_words_are_shown_as_they_come(self):
+        answer, seen = self.stream(self.words('Whales '), self.words('sing.'), self.words('', True))
+        self.assertEqual(seen, ['Whales ', 'Whales sing.'])
+        self.assertEqual(answer, {'message': {'content': 'Whales sing.'}})
+
+    def test_stopping_ends_it_at_the_next_word(self):
+        stop, seen = threading.Event(), []
+        with self.assertRaises(core.Stopped):
+            self.stream(self.words('One '), self.words('two'), stop=stop, show=lambda text: (seen.append(text), stop.set()))
+        self.assertEqual(seen, ['One '])
+
+    def test_a_broken_answer_is_not_used(self):
+        with self.assertRaisesRegex(ValueError, 'out of memory'):
+            self.stream(self.words('One '), {'error': 'out of memory'})
+        with self.assertRaisesRegex(ValueError, 'before it was finished'):
+            self.stream(self.words('One '))
+
+
 class RewordTests(unittest.TestCase):
     def test_only_commands_naming_what_was_said(self):
         from app import understood
@@ -136,6 +181,54 @@ class AppTests(unittest.TestCase):
         app = fake_app()
         with self.assertRaisesRegex(ValueError, 'nothing waiting'):
             app.handle_control(Command('type_draft'), 1)
+
+    def write(self, said='write an essay on AI', permission=True, live=None):
+        """Run the real writing flow with a made-up AI, and return what it reported."""
+        app = fake_app()
+        app.events, app.config, app.status, app.set_busy = queue.Queue(), {'ollama_model': 'm'}, MagicMock(), MagicMock()
+        app.draft = 'An older text'
+        blocked = None if permission else ValueError('macOS blocked control.')
+        with patch('app.screens.start_thread', side_effect=blocked), patch('app.writer.place', return_value='') as place, \
+                patch('app.writer.live_page', return_value=live) as opened, \
+                patch('app.ollama_stream', return_value={'message': {'content': 'Essay'}}):
+            app.start_writing(fast_command(said), 7)
+            events = []
+            while not events or events[-1][0] not in ('result', 'desktop_result', 'error'):
+                events.append(app.events.get(timeout=5))
+        self.assertEqual(opened.called, permission)
+        return app, place, events
+
+    def test_written_text_is_shown_and_put_in_the_app(self):
+        app, place, events = self.write()
+        app.dashboard.start_draft.assert_called_once()
+        self.assertIn(('draft_text', (app.action_cancel, 'Essay')), events)
+        place.assert_called_once()
+        self.assertEqual((events[-1][0], app.draft), ('result', ''))
+
+    def test_live_text_is_not_put_in_twice(self):
+        live = MagicMock()
+        live.finish.return_value = ''
+        app, place, events = self.write(live=live)
+        live.finish.assert_called_once_with('Essay')
+        place.assert_not_called()
+        self.assertEqual((events[-1][0], app.draft), ('result', ''))
+        live.finish.return_value = 'say'
+        app, _, events = self.write(live=live)
+        self.assertEqual(app.draft, 'say')
+        self.assertIn('type the rest', events[-1][1])
+
+    def test_without_permission_it_is_still_written_but_not_typed(self):
+        app, place, events = self.write(permission=False)
+        place.assert_not_called()
+        self.assertIn('Copy text', events[-1][1])
+        self.assertEqual(app.draft, 'Essay')
+
+    def test_words_from_a_stopped_request_are_not_shown(self):
+        app = fake_app()
+        app.handle_event('draft_text', (threading.Event(), 'Old'))
+        app.dashboard.show_draft.assert_not_called()
+        app.handle_event('draft_text', (app.action_cancel, 'New'))
+        app.dashboard.show_draft.assert_called_once_with('New')
 
     def test_the_ai_cannot_ask_for_writing(self):
         from core import validate_intent
