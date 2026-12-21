@@ -192,9 +192,18 @@ def osascript(script):
         raise ValueError('macOS refused: ' + (result.stderr.strip() or 'unknown error')[-300:])
 
 
+LOGIN = '/System/Library/PrivateFrameworks/login.framework/Versions/Current/login'
+
+
 def lock():
-    # Control-Command-Q is the system Lock Screen shortcut.
-    require_keys()
+    """Lock the screen the way Lock Screen in the Apple menu does. Needs no key presses, so it works without that permission."""
+    try:
+        import ctypes
+        ctypes.CDLL(LOGIN).SACLockScreenImmediate()
+        return
+    except (OSError, AttributeError):
+        pass  # An older or newer macOS without it.
+    require_keys()  # Control-Command-Q is the system Lock Screen shortcut.
     import pyautogui
     pyautogui.hotkey('ctrl', 'command', 'q', interval=0.05)
 
@@ -202,8 +211,12 @@ def lock():
 def power(name):
     if name == 'cancel_shutdown':
         raise ValueError('macOS shuts down at once, so there is no pending shutdown to cancel.')
-    # Same as the Apple menu: apps may ask to save work, and nothing is forced.
-    osascript('tell application "System Events" to ' + ('shut down' if name == 'shutdown' else 'restart'))
+    # Asked of the login window, as the Apple menu does: apps may still ask to save work, and nothing is forced.
+    event = 'aevtrsdn' if name == 'shutdown' else 'aevtrrst'
+    try:
+        osascript(f'tell application "loginwindow" to «event {event}»')
+    except Exception:
+        osascript('tell application "System Events" to ' + ('shut down' if name == 'shutdown' else 'restart'))
 
 
 def is_ours(pid):

@@ -32,10 +32,81 @@ def fake_app():
     app.execute_control = MagicMock()
     app.grid_window = None
     app.config, app.invited = {}, []
+    app.summoned, app.awake = False, False
     return app
 
 
+class SearchHereTests(unittest.TestCase):
+    def test_a_plain_search_is_not_sent_anywhere_yet(self):
+        from desktop import fast_command
+        self.assertEqual(fast_command('search AI Ready school'), Command('search_here', 'AI Ready school'))
+        self.assertEqual(fast_command('look up the weather in Pune.'), Command('search_here', 'the weather in Pune'))
+        self.assertEqual(fast_command('search Google for whales'), Command('web_search', 'whales'))
+
+    def test_browser_names(self):
+        from app import browser_named
+        for said, browser in [('chrome', 'Google Chrome'), ('google chrome', 'Google Chrome'), ('chrome browser', 'Google Chrome'),
+                              ('edge', 'Microsoft Edge'), ('brave', 'Brave Browser'), ('zen', 'Zen'), ('notes', ''), ('', '')]:
+            self.assertEqual(browser_named(said), browser, said)
+
+    def where(self, last_app, platform='darwin'):
+        import online
+        app = fake_app()
+        app.last_app, app.last_time = last_app, time.monotonic()
+        online.BROWSER = 'Zen'  # The default browser, which the search must not fall back to.
+        with patch('app.sys.platform', platform), patch('app.mac_apps.running', return_value=[]), \
+             patch('app.mac_window.mac.app_name', return_value='Preview'):
+            command, target = app.in_context(Command('search_here', 'AI Ready school'), 7)
+        return command, target, online.BROWSER
+
+    def test_searches_in_the_app_opened_last(self):
+        self.assertEqual(self.where('chrome'), (Command('web_search', 'AI Ready school'), 7, 'Google Chrome'))
+        self.assertEqual(self.where('youtube')[0], Command('youtube_search', 'AI Ready school'))
+        self.assertEqual(self.where('spotify')[0], Command('spotify_search', 'AI Ready school'))
+        self.assertEqual(self.where('notes')[0], Command('note_edit', 'search|AI Ready school'))
+        self.assertEqual(self.where('preview')[:2], (Command('window_do', 'search|AI Ready school'), 7))  # Its own search box.
+        self.assertEqual(self.where('chrome', 'win32')[0], Command('web_search', 'AI Ready school'))
+
+    def test_ai_guess_of_where_to_search_is_not_trusted(self):
+        from app import understood
+        self.assertEqual(understood('search youtube for AI Ready school', 'search AI Ready school'), Command('search_here', 'AI Ready school'))
+        self.assertEqual(understood('search youtube for AI Ready school', 'find AI Ready school on youtube'), Command('youtube_search', 'AI Ready school'))
+
+
+class PowerTests(unittest.TestCase):
+    def test_shut_down_asks_first_and_offers_lock(self):
+        app = fake_app()
+        with patch('app.sys.platform', 'darwin'):
+            app.handle_control(Command('shutdown'), 0)
+        self.assertEqual(app.pending_action[0], Command('shutdown'))
+        app.execute_control.assert_not_called()
+        self.assertIn('say lock to just lock it', app.say.call_args[0][0])
+
+    def test_lock_as_the_answer_locks_at_once(self):
+        app = fake_app()
+        app.pending_action = (Command('shutdown'), 0, time.monotonic() + 45)
+        app.handle_control(Command('lock'), 0)
+        self.assertIsNone(app.pending_action)
+        app.execute_control.assert_called_once_with(Command('lock'), 0, confirmed=True)
+
+    def test_lock_on_its_own_still_asks(self):
+        app = fake_app()
+        app.handle_control(Command('lock'), 0)
+        self.assertEqual(app.pending_action[0], Command('lock'))
+        app.execute_control.assert_not_called()
+
+
 class FlowTests(unittest.TestCase):
+    def test_click_on_capsule_listens_only_while_hands_free(self):
+        app = fake_app()
+        app.voice_stop, app.hush = threading.Event(), MagicMock()
+        app.voice_stop.set()
+        app.summon()
+        self.assertFalse(app.awake)
+        app.voice_stop.clear()
+        app.summon()
+        self.assertTrue(app.awake and app.summoned)
+
     def test_close_is_staged_and_confirmation_consumed_once(self):
         app = fake_app()
         app.handle_control(Command('close_window'), 123)

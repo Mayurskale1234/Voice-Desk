@@ -44,7 +44,10 @@ def writing_box(pid):
     from ApplicationServices import AXUIElementCreateApplication
     if not pid or unsafe(mac.app_name(pid), bundle(pid)):
         return None
-    found = attribute(AXUIElementCreateApplication(pid), 'AXFocusedUIElement')
+    import mac_window
+    app = AXUIElementCreateApplication(pid)
+    mac_window.show_contents(app, pid)  # Chrome and similar only show the box with the cursor once asked.
+    found = attribute(app, 'AXFocusedUIElement')
     if found is None:
         return None
     role, subrole = attribute(found, 'AXRole'), attribute(found, 'AXSubrole')

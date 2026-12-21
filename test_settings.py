@@ -8,6 +8,13 @@ VALUES = {'wake_phrase': 'assistant', 'voice_threshold': '0.012', 'max_utterance
 
 
 class SettingsTests(unittest.TestCase):
+    def test_capsule_settings(self):
+        updated = validated_settings({}, VALUES | {'pill_only': False, 'pill_roam': True, 'wake_on_start': False}, None)
+        self.assertEqual((updated['pill_only'], updated['pill_roam'], updated['wake_effect']), (False, True, 'off'))
+        self.assertEqual(validated_settings({'wake_effect': 'off'}, VALUES | {'wake_on_start': True}, None)['wake_effect'], 'start')
+        self.assertEqual(validated_settings({'wake_effect': 'every'}, VALUES | {'wake_on_start': True}, None)['wake_effect'], 'every')
+        self.assertNotIn('wake_effect', validated_settings({}, VALUES, None))  # Windows has no such setting.
+
     def test_preserves_advanced_paths_and_saved_player(self):
         original = {'applications': {'editor': 'C:/editor.exe'}, 'spotify_device_id': 'laptop'}
         updated = validated_settings(original, VALUES, 2)
