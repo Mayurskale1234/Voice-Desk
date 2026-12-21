@@ -558,18 +558,45 @@ def sound_makers():
     return found
 
 
+def parent_of(pid):
+    done = subprocess.run(['ps', '-o', 'ppid=', '-p', str(pid)], capture_output=True, text=True, timeout=5)
+    return int(done.stdout.strip() or 0)
+
+
 def browser_playing(seconds=8):
-    """Whether a web browser starts making sound within a few seconds."""
+    """Whether a web browser starts making sound within a few seconds.
+    Chrome, Edge and Brave play sound from a helper process, so a helper counts for the browser that started it."""
     browsers = {int(app.processIdentifier()) for name, app in running() if name in BROWSERS or name == default_browser()}
     deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
+    while True:
         try:
-            if browsers & set(sound_makers()):
+            if any(pid in browsers or parent_of(pid) in browsers for pid in sound_makers()):
                 return True
         except Exception:
             return False
+        if time.monotonic() >= deadline:
+            return False
         time.sleep(0.5)
-    return False
+
+
+KEY_K = 40  # YouTube's play/pause key.
+
+
+def start_browser_video(seconds=6):
+    """Wait for the video that was just opened to make sound. Browsers often block autoplay;
+    then press YouTube's K key once, if the browser is in front, and wait again."""
+    if browser_playing(seconds):
+        return True
+    from AppKit import NSWorkspace
+    import mac_desktop
+    front = NSWorkspace.sharedWorkspace().frontmostApplication()
+    if not front or str(front.localizedName()) not in (*BROWSERS, default_browser()) or not mac_desktop.keys_allowed():
+        return False
+    import Quartz
+    for down in (True, False):
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, Quartz.CGEventCreateKeyboardEvent(None, KEY_K, down))
+        time.sleep(0.03)
+    return browser_playing(4)
 
 
 def player_states():
