@@ -59,7 +59,8 @@ SEARCH_HERE = 'search_here'
 CONTROL = 'control_screen'  # A whole task, carried out step by step in agent.py.
 # 'play_song' is a song by name: app.py decides whether it is for Apple Music or YouTube. 'music_play' plays from the Music library.
 SONGS = {'play_song', 'music_play', 'pause_music', 'resume_music'}
-GLOBAL_ACTIONS = SONGS | {'volume_up', 'volume_down', 'mute', 'play_pause', 'next_track',
+VOLUME = {'volume_up', 'volume_down', 'set_volume', 'mute', 'unmute', 'volume_level'}  # 'set_volume' takes 0 to 100.
+GLOBAL_ACTIONS = SONGS | VOLUME | {'play_pause', 'next_track',
                   'previous_track', 'open_app', 'website', 'web_search',
                   'lock', 'shutdown', 'restart', 'cancel_shutdown'} | ONLINE_ACTIONS | COMPUTER_ACTIONS
 POINTER = {'click', 'double_click', 'right_click', 'scroll_up', 'scroll_down', 'mouse_up', 'mouse_down', 'mouse_left', 'mouse_right'}
@@ -100,7 +101,7 @@ ALIASES = {
     'increase brightness': 'brightness_up', 'turn up brightness': 'brightness_up', 'turn brightness up': 'brightness_up',
     'dimmer': 'brightness_down', 'make it dimmer': 'brightness_down', 'decrease brightness': 'brightness_down',
     'lower brightness': 'brightness_down', 'turn down brightness': 'brightness_down', 'turn brightness down': 'brightness_down',
-    'take screenshot': 'screenshot', 'take a screenshot': 'screenshot', 'mute sound': 'mute', 'unmute': 'mute',
+    'take screenshot': 'screenshot', 'take a screenshot': 'screenshot', 'mute sound': 'mute', 'unmute': 'unmute',
 }
 APP_ALIASES = {'file explorer': 'explorer', 'vs code': 'vscode', 'visual studio code': 'vscode',
                'google chrome': 'chrome', 'microsoft edge': 'edge',
@@ -142,6 +143,9 @@ def validate(command):
     elif command.name in NOTE_ACTIONS:
         if not re.fullmatch(r'(?:note|clear)\|[^|]*' if command.name == 'note_remove' else r'[a-z_]+(?:\|[^|]*){0,4}', command.value) or not command.value.isprintable():
             raise ValueError('Say what to do in Notes, such as “delete the last paragraph”.')
+    elif command.name == 'set_volume':
+        if not command.value.isdigit() or int(command.value) > 100:
+            raise ValueError('Say a volume from 0 to 100, such as “set volume to 50”.')
     elif command.name == CONTROL:
         if len(command.value.split()) < 2:
             raise ValueError('Say what to do, such as “take control and search Google for whales”.')
@@ -287,6 +291,58 @@ LOCK = re.compile(r'(?:(?:just|only|please) )?lock (?:it|(?:the|my|this) (?:mac|
 QUIT_ME = re.compile(r'(?:(?:close|quit|exit|shut|shut down|turn off|switch off) (?:yourself|voice ?desk|leo|the assistant)(?: (?:down|off))?|(?:turn|switch) (?:yourself|leo) off|go away)')
 
 
+TENS = dict(zip('ten twenty thirty forty fifty sixty seventy eighty ninety'.split(), range(10, 100, 10)))
+LEVELS = {**{str(n): n for n in range(101)}, **WORDS, **TENS, 'zero': 0, 'hundred': 100, 'a hundred': 100, 'one hundred': 100,
+          'max': 100, 'maximum': 100, 'full': 100, 'the max': 100, 'the maximum': 100, 'all the way up': 100, 'half': 50, 'halfway': 50,
+          'min': 0, 'minimum': 0, 'the minimum': 0}
+SOUND = r'(?:the )?(?:volume|sound|audio)(?: level)?'
+LEVEL = r'(' + '|'.join(sorted(map(re.escape, LEVELS), key=len, reverse=True)) + r')(?: ?%| percent)?'
+# Where the music is: Apple Music or a YouTube video in the browser.
+WHERE = r'(?: (?:on|in|from) (?:the )?(apple music|music app|spotify|youtube|chrome|safari|(?:the )?browser))?'
+PLAYING = r'(?:(?:the|this|that|my) )?(?:(apple music|youtube(?: video)?|video)|music|song|track|tune|playback)'
+APPS = {'apple music': 'Music', 'music app': 'Music'}
+SPEAKERS = rf'(?: (?:{SOUND}|it|the mac|my mac|the computer|the speakers?))?'
+
+
+def media_command(lower):
+    """The volume, and pausing, carrying on with or skipping the music or a YouTube video.
+    Spotify has its own commands in online.py."""
+    lower = lower.strip(' .!?,')
+    if 'spotify' in lower:
+        return None
+    level = re.fullmatch(rf'(?:(?:set|turn|put|change|make) (?:{SOUND}|it) (?:to |at |up to |down to )?|{SOUND} (?:to |at )?){LEVEL}', lower) \
+        or re.fullmatch(rf'{LEVEL} volume', lower)  # "Max volume", "50% volume". A number on its own is not about the volume.
+    if level:
+        return Command('set_volume', str(LEVELS[level[1]]))
+    if re.fullmatch(rf'(?:turn {SOUND} all the way up|{SOUND} all the way up|max out {SOUND})', lower):
+        return Command('set_volume', '100')
+    if re.fullmatch(rf"what(?:'s| is) {SOUND}(?: at| set to)?|how loud is it|(?:tell me|check) {SOUND}", lower):
+        return Command('volume_level')
+    if re.fullmatch(rf'un ?-?mute{SPEAKERS}|turn {SOUND} (?:back )?on|sound on', lower):
+        return Command('unmute')
+    if re.fullmatch(rf'mute{SPEAKERS}|turn (?:off {SOUND}|{SOUND} off)|sound off', lower):
+        return Command('mute')
+    if re.fullmatch(rf'(?:reduce|lower|decrease) {SOUND}|{SOUND} down a (?:bit|little)|(?:much )?(?:quieter|softer)', lower):
+        return Command('volume_down')
+    if re.fullmatch(rf'(?:raise|increase) {SOUND}|{SOUND} up a (?:bit|little)|much louder', lower):
+        return Command('volume_up')
+    if re.fullmatch(rf'(?:play |skip to |go to )?(?:the )?next (?:song|track|one){WHERE}|skip (?:this |the )?(?:song|track)', lower):
+        return Command('next_track')
+    if re.fullmatch(rf'(?:play |go back to |go to )?(?:the )?(?:previous|last) (?:song|track|one){WHERE}|go back a (?:song|track)', lower):
+        return Command('previous_track')
+    # Not "stop it", which may be about Leo reading aloud.
+    stop = re.fullmatch(rf'(?:pause|stop|hold)(?: playing)? {PLAYING}{WHERE}|pause it{WHERE}', lower)
+    go = re.fullmatch(rf'(?:resume|unpause|continue(?: playing)?|keep playing|carry on with|play) (?:{PLAYING}|it)(?: again)?{WHERE}(?: again)?|unpause|play again', lower)
+    found = stop or go
+    if found:
+        named = ' '.join(filter(None, found.groups())).lower()
+        if go and lower.startswith('play ') and not named and not re.search(r'\b(?:it|again)\b', lower):
+            return None  # "Play the song" or "play music" asks for something new, not to carry on.
+        app = next((app for words, app in APPS.items() if words in named), 'YouTube' if named else '')
+        return Command('pause_music' if stop else 'resume_music', app)
+    return None
+
+
 def exact_command(text):
     """Exact control phrases bypass Ollama; literal dictation is never rewritten by it."""
     raw = text.strip()
@@ -303,6 +359,9 @@ def exact_command(text):
         return Command('quit_assistant')
     if LOCK.fullmatch(lower):
         return Command('lock')
+    media = media_command(lower)
+    if media:
+        return validate(media)
     in_window = mac_window.parse(raw) if sys.platform == 'darwin' and lower not in ALIASES and lower[6:].replace(' ', '_') not in KEYS else None
     if in_window:
         return validate(Command('window_do', in_window))
@@ -575,6 +634,10 @@ class Desktop:
             command = Command(name, value)
         if name in ('pause_music', 'resume_music') and sys.platform != 'darwin':
             name, command = 'play_pause', Command('play_pause')
+        if name in ('set_volume', 'volume_level') and sys.platform != 'darwin':
+            raise ValueError('Setting the volume to a number works on a Mac. Say “volume up” or “volume down”.')
+        if name == 'unmute' and sys.platform != 'darwin':
+            name, command = 'mute', Command('mute')  # Windows only has the mute key, which switches.
         if name == 'music_play':
             if sys.platform != 'darwin':
                 raise ValueError('That needs the Music app on a Mac.')
@@ -660,8 +723,8 @@ class Desktop:
             return mac_apps.switch_to(value)
         if name == 'settings_page':
             return mac_apps.open_settings(value)
-        if name in ('volume_up', 'volume_down', 'mute'):
-            return mac_apps.volume(name)
+        if name in VOLUME:
+            return mac_apps.volume(name, int(value)) if name == 'set_volume' else mac_apps.volume(name)
         if name == 'open_app':
             self.open_app(value)
         elif name == 'website':
@@ -674,7 +737,7 @@ class Desktop:
         elif name in ['shutdown', 'restart', 'cancel_shutdown']:
             mac.power(name)
         elif name in ('pause_music', 'resume_music'):
-            return mac_apps.player(name)
+            return mac_apps.pause_or_resume(name, value)
         elif name in mac.MEDIA_KEYS:
             if not mac.keys_allowed() and name != 'mute':
                 return mac_apps.player(name)

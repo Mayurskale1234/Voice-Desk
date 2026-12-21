@@ -149,7 +149,7 @@ def ollama_stream(route, body, show, stop):
 COMMANDS = '''open Notepad | open Chrome | open Downloads | open <app, file or folder name>
 open folder <name> | open file <name> | find <file or folder name>
 switch to <app> | close <app>
-volume up | volume down | mute | brightness up | brightness down
+volume up | volume down | set volume to <number from 0 to 100> | mute | unmute | brightness up | brightness down
 bluetooth settings | wifi settings | display settings | sound settings | battery settings
 take a screenshot | lock computer
 search Google for <words> | search YouTube for <words> | play <song or video> on YouTube
@@ -158,7 +158,7 @@ remind me to <task> in <number> minutes | show my tasks
 new tab | close tab | next tab | go back | refresh | scroll down | scroll up
 select all | copy | paste | undo | redo | save | press enter
 minimize window | maximize window | show desktop | snap left | snap right
-pause music | next track | previous track'''
+pause music | resume music | pause the video | resume the video | next track | previous track'''
 REPHRASE = {'type': 'object', 'properties': {'command': {'type': 'string'}}, 'required': ['command']}
 
 

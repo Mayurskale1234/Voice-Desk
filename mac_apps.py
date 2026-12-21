@@ -249,12 +249,24 @@ def open_settings(asked):
     return f'Opened {asked} settings.' if page else 'Opened System Settings.'
 
 
-def volume(name):
-    """Works without any permission, unlike the volume keys."""
-    script = {'volume_up': 'set volume output volume ((output volume of (get volume settings)) + 12)', 'volume_down': 'set volume output volume ((output volume of (get volume settings)) - 12)',
-              'mute': 'set volume output muted (not (output muted of (get volume settings)))'}[name]
-    subprocess.run(['osascript', '-e', script], check=True, capture_output=True, timeout=10)
-    return {'volume_up': 'Turned it up.', 'volume_down': 'Turned it down.', 'mute': 'Switched mute.'}[name]
+def volume(name, level=None):
+    """Change or tell the Mac's volume. Works without any permission, unlike the volume keys."""
+    script = {'volume_up': 'set volume output muted false\nset volume output volume ((output volume of (get volume settings)) + 12)',
+              'volume_down': 'set volume output volume ((output volume of (get volume settings)) - 12)',
+              'set_volume': f'set volume output volume {int(level or 0)}\nset volume output muted {"true" if level == 0 else "false"}',
+              'mute': 'set volume output muted true', 'unmute': 'set volume output muted false', 'volume_level': ''}[name]
+    script += '\nset now to get volume settings\nreturn ((output volume of now) as text) & "|" & ((output muted of now) as text)'
+    done = subprocess.run(['osascript', '-e', script], check=True, capture_output=True, text=True, timeout=10)
+    now, _, muted = done.stdout.strip().partition('|')
+    if not now.isdigit():  # Some speakers and TVs set their own volume.
+        return 'Muted.' if name == 'mute' else 'This speaker’s volume can’t be changed from the Mac.'
+    if name == 'mute':
+        return 'Muted.'
+    if name == 'unmute':
+        return f'Sound is back on, at {now}%.'
+    if name == 'volume_level':
+        return f'The sound is muted. The volume is set to {now}%.' if muted == 'true' else f'The volume is at {now}%.'
+    return {'volume_up': f'Turned it up to {now}%.', 'volume_down': f'Turned it down to {now}%.', 'set_volume': f'Volume set to {now}%.'}[name]
 
 
 _library, _library_when = [], 0
@@ -582,21 +594,79 @@ def browser_playing(seconds=8):
 KEY_K = 40  # YouTube's play/pause key.
 
 
-def start_browser_video(seconds=6):
-    """Wait for the video that was just opened to make sound. Browsers often block autoplay;
-    then press YouTube's K key once, if the browser is in front, and wait again."""
-    if browser_playing(seconds):
-        return True
+def front_browser():
+    """The pid of the browser in front, or 0."""
     from AppKit import NSWorkspace
-    import mac_desktop
     front = NSWorkspace.sharedWorkspace().frontmostApplication()
-    if not front or str(front.localizedName()) not in (*BROWSERS, default_browser()) or not mac_desktop.keys_allowed():
+    return int(front.processIdentifier()) if front and str(front.localizedName()) in (*BROWSERS, default_browser()) else 0
+
+
+def press_k():
+    """YouTube's play/pause key, to the browser in front. False when macOS doesn't allow key presses."""
+    import mac_desktop
+    if not front_browser() or not mac_desktop.keys_allowed():
         return False
     import Quartz
     for down in (True, False):
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, Quartz.CGEventCreateKeyboardEvent(None, KEY_K, down))
         time.sleep(0.03)
-    return browser_playing(4)
+    return True
+
+
+def start_browser_video(seconds=6):
+    """Wait for the video that was just opened to make sound. Browsers often block autoplay;
+    then press YouTube's K key once, if the browser is in front, and wait again."""
+    if browser_playing(seconds):
+        return True
+    return press_k() and browser_playing(4)
+
+
+# The label of YouTube's own play button: "Pause (k)", "Play (k)" or "Pause keyboard shortcut k".
+VIDEO_BUTTON = re.compile(r'(pause|play)(?: \(k\)| keyboard shortcut k)?', re.I)
+
+
+def video_button(pause):
+    """Pause or carry on with the YouTube video in the browser, with YouTube's own button.
+    This goes through Accessibility, so it works when macOS doesn't allow key presses."""
+    import mac_window
+    from ApplicationServices import AXUIElementPerformAction
+    browsers = [(name, int(app.processIdentifier())) for name, app in running() if name in BROWSERS or name == default_browser()]
+    if not browsers:
+        raise ValueError('Nothing is playing. Open a song or a video first.')
+    pid = front_browser() or browsers[0][1]
+    try:
+        window = mac_window.window_of(mac_window.allowed(pid))
+        for role, element in mac_window.walk(window, 3.0, 8000):
+            found = VIDEO_BUTTON.fullmatch(mac_window.label(element)) if role == 'AXButton' else None
+            if not found:
+                continue
+            if (found[1].lower() == 'pause') != pause:  # The button shows what a press would do.
+                return 'The video is already paused.' if pause else 'The video is already playing.'
+            if AXUIElementPerformAction(element, 'AXPress'):
+                break
+            return 'Paused the video.' if pause else 'Playing the video again.'
+    except ValueError:
+        pass
+    if browser_playing(0) == pause and press_k():  # K switches, so only press it when that does what was asked.
+        return 'Paused the video.' if pause else 'Playing the video again.'
+    raise ValueError('I couldn’t find the video’s play button. Click the video to ' + ('pause it.' if pause else 'play it.'))
+
+
+def pause_or_resume(name, app=''):
+    """Pause or carry on with Apple Music, Spotify or a YouTube video, whichever was asked for or is playing."""
+    pause = name == 'pause_music'
+    if app == 'YouTube':
+        return video_button(pause)
+    if app == 'Music' and not pause:
+        return play_music('')  # Carries on with the song, or plays the library when nothing was playing.
+    states = player_states()
+    if app:
+        return player(name, app)
+    if pause and 'playing' not in states.values() and browser_playing(0):
+        return video_button(True)
+    if not states:
+        return video_button(pause)
+    return player(name)
 
 
 def player_states():

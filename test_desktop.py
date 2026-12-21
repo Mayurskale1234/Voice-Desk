@@ -225,6 +225,33 @@ class MacDesktopTests(unittest.TestCase):
         fake.hotkey.assert_not_called()
         fake.click.assert_not_called()
 
+    def test_volume_and_music_phrases(self):
+        for said, expected in {'set volume to 50': ('set_volume', '50'), 'set the volume to thirty percent': ('set_volume', '30'), 'volume 70%': ('set_volume', '70'),
+                               'max volume': ('set_volume', '100'), 'turn the volume all the way up': ('set_volume', '100'), 'half volume': ('set_volume', '50'),
+                               "what's the volume": ('volume_level', ''), 'unmute': ('unmute', ''), 'turn the sound back on': ('unmute', ''),
+                               'mute the sound': ('mute', ''), 'turn off the sound': ('mute', ''), 'reduce the volume': ('volume_down', ''),
+                               'pause apple music': ('pause_music', 'Music'), 'stop the song on apple music': ('pause_music', 'Music'),
+                               'play apple music': ('resume_music', 'Music'), 'resume the music': ('resume_music', ''), 'play it again': ('resume_music', ''),
+                               'pause the video': ('pause_music', 'YouTube'), 'play the video': ('resume_music', 'YouTube'), 'stop this song': ('pause_music', ''),
+                               'play next song': ('next_track', ''), 'skip this song': ('next_track', ''), 'play the previous song': ('previous_track', ''),
+                               'pause spotify': ('spotify_pause', ''), 'play gasoline': ('play_song', 'gasoline'),
+                               'play gasoline on apple music': ('music_play', 'gasoline')}.items():
+            self.assertEqual(fast_command(said), Command(*expected), said)
+        for said in ['ten', '50', 'stop it', 'stop', 'mute notifications', 'play music']:
+            self.assertIsNone(fast_command(said), said)
+        with self.assertRaises(ValueError):
+            validate(Command('set_volume', '150'))
+
+    def test_volume_and_pausing_routed_on_a_mac(self):
+        with self.mac():
+            desktop = Desktop({})
+            with patch('mac_apps.volume', return_value='Volume set to 40%.') as volume:
+                self.assertEqual(desktop.execute(Command('set_volume', '40')), 'Volume set to 40%.')
+                volume.assert_called_once_with('set_volume', 40)
+            with patch('mac_apps.pause_or_resume', return_value='Paused the video.') as pause:
+                self.assertEqual(desktop.execute(Command('pause_music', 'YouTube')), 'Paused the video.')
+                pause.assert_called_once_with('pause_music', 'YouTube')
+
     def test_mac_media_and_window_actions_routed(self):
         with self.mac(), patch('mac_desktop.media_key') as media, patch('mac_desktop.window_action') as window:
             desktop = Desktop({})

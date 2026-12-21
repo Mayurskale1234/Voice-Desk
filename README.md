@@ -89,7 +89,7 @@ Start every command with **"Leo,"** in hands-free mode. Say one command at a tim
 | Windows | switch window · minimize window · maximize window · snap left · show desktop |
 | Mouse | scroll down · mouse right 100 · click · double click · right click |
 | Precise clicking | show grid → grid five → grid two → click |
-| Audio | volume up · mute · pause music · next track |
+| Audio | volume up · set volume to 50 · max volume · what's the volume · mute · unmute · pause Apple Music · play Apple Music · pause the video · resume the video · next song |
 | Google / YouTube | search Google for solar systems · play study music on YouTube |
 | Spotify | search Spotify for Ocean · play Ocean by Artist on Spotify · pause Spotify |
 | Reminders | remind me to stretch in 2 minutes · save reminder · show my tasks |

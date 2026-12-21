@@ -64,6 +64,54 @@ class AppTests(unittest.TestCase):
                 self.assertEqual(mac_apps.choose('x', 'm', lambda *a: reply), name)
 
 
+class SoundTests(unittest.TestCase):
+    def osascript(self, out):
+        return patch('mac_apps.subprocess.run', return_value=SimpleNamespace(stdout=out, returncode=0))
+
+    def test_volume_says_where_it_is_now(self):
+        with self.osascript('40|false\n') as run:
+            self.assertEqual(mac_apps.volume('set_volume', 40), 'Volume set to 40%.')
+            self.assertIn('output volume 40', run.call_args[0][0][2])
+            self.assertIn('output muted false', run.call_args[0][0][2])  # A set volume is heard.
+        with self.osascript('40|true\n'):
+            self.assertEqual(mac_apps.volume('volume_level'), 'The sound is muted. The volume is set to 40%.')
+            self.assertEqual(mac_apps.volume('mute'), 'Muted.')
+        with self.osascript('52|false\n') as run:
+            self.assertEqual(mac_apps.volume('volume_up'), 'Turned it up to 52%.')
+            self.assertIn('output muted false', run.call_args[0][0][2])  # Louder also unmutes.
+            self.assertEqual(mac_apps.volume('unmute'), 'Sound is back on, at 52%.')
+        with self.osascript('missing value|false\n'):
+            self.assertIn('can’t be changed', mac_apps.volume('volume_up'))
+
+    def test_pause_and_resume_go_where_asked_or_where_it_plays(self):
+        with patch('mac_apps.video_button', return_value='video') as video, patch('mac_apps.player', return_value='music') as player, \
+                patch('mac_apps.play_music', return_value='library') as library, patch('mac_apps.browser_playing', return_value=False) as browser:
+            with patch('mac_apps.player_states', return_value={'Music': 'playing'}):
+                self.assertEqual(mac_apps.pause_or_resume('pause_music', 'YouTube'), 'video')
+                video.assert_called_with(True)
+                self.assertEqual(mac_apps.pause_or_resume('resume_music', 'Music'), 'library')
+                self.assertEqual(mac_apps.pause_or_resume('pause_music'), 'music')
+            with patch('mac_apps.player_states', return_value={'Music': 'paused'}):
+                browser.return_value = True  # Only the browser makes sound, so the video is paused.
+                self.assertEqual(mac_apps.pause_or_resume('pause_music'), 'video')
+            with patch('mac_apps.player_states', return_value={}):
+                self.assertEqual(mac_apps.pause_or_resume('resume_music'), 'video')
+                video.assert_called_with(False)
+            library.assert_called_once_with('')
+
+    def test_video_button_presses_youtubes_own_button(self):
+        button = object()
+        labels = {button: 'Pause (k)'}
+        with patch('mac_apps.running', return_value=[('Google Chrome', SimpleNamespace(processIdentifier=lambda: 9))]), \
+                patch('mac_apps.front_browser', return_value=9), patch('mac_window.allowed'), patch('mac_window.window_of'), \
+                patch('mac_window.walk', return_value=[('AXButton', button)]), patch('mac_window.label', side_effect=labels.get), \
+                patch('ApplicationServices.AXUIElementPerformAction', return_value=0) as press:
+            self.assertEqual(mac_apps.video_button(True), 'Paused the video.')
+            press.assert_called_once_with(button, 'AXPress')
+            self.assertEqual(mac_apps.video_button(False), 'The video is already playing.')
+            press.assert_called_once()
+
+
 class WindowTests(unittest.TestCase):
     def test_click_prefers_the_whole_name(self):
         menus = [('New Window', 'File menu', 1), ('New Tab', 'File menu', 2)]
