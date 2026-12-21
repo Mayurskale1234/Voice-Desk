@@ -592,7 +592,7 @@ class Desktop:
             result = run_online(name, value, self.config, cancel_event)
             if name == 'youtube_play' and sys.platform == 'darwin' and 'first YouTube result' in result:
                 # Say it is playing only when the browser really makes sound.
-                return f'Playing {value} on YouTube.' if mac_apps.browser_playing(8) else f'I’ve opened {value} on YouTube. If it doesn’t start, click play.'
+                return f'Playing {value} on YouTube.' if mac_apps.start_browser_video() else f'I’ve opened {value} on YouTube. If it doesn’t start, click play.'
             return result
         if sys.platform not in ('win32', 'darwin'):
             raise ValueError('Desktop controls in this version require Windows or macOS.')
